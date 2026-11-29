@@ -298,7 +298,7 @@ def parse_devices(value, parser):
 
 
 def busy_devices(output, devices, max_used_mb):
-    """Cards that have a process or more than max_used_mb of HBM in use.
+    """Cards that are absent, have a process, or exceed the HBM usage threshold.
 
     npu-smi prints the per-card data row in two layouts depending on the terminal: with pipes
     between the util / memory / HBM columns, or with those three columns merged into one field.
@@ -306,6 +306,7 @@ def busy_devices(output, devices, max_used_mb):
     process-table row (card id and pid in the first two columns) marks the card busy.
     """
     busy = set()
+    seen = set()
     selected = {str(device) for device in devices}
     current_card = None
     for line in output.splitlines():
@@ -313,16 +314,19 @@ def busy_devices(output, devices, max_used_mb):
         if len(fields) < 2:
             continue
         first = fields[1].split()
-        if first and first[0].isdigit():
+        is_chip_row = len(fields) >= 3 and re.match(r"^[0-9A-Fa-f]+:", fields[2])
+        if first and first[0].isdigit() and not is_chip_row:
             current_card = first[0]
+            if current_card in selected:
+                seen.add(current_card)
         if current_card not in selected:
             continue
-        if len(fields) >= 3 and fields[1].isdigit() and fields[2].isdigit():
+        if len(fields) >= 3 and first and first[0].isdigit() and fields[2].isdigit():
             busy.add(int(current_card))
-        if len(fields) >= 5 and fields[3] == "NA":
-            pairs = re.findall(r"(\d+)\s*/\s*(\d+)", " ".join(fields[4:]))
-            if pairs and int(pairs[-1][0]) > max_used_mb:
-                busy.add(int(current_card))
+        pairs = re.findall(r"(\d+)\s*/\s*(\d+)", " ".join(fields[1:]))
+        if pairs and int(pairs[-1][0]) > max_used_mb:
+            busy.add(int(current_card))
+    busy.update(int(card) for card in selected - seen)
     return sorted(busy)
 
 
