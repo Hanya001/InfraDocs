@@ -24,6 +24,13 @@ Options:
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
   --repeats N     Generation repetitions for each track (default: 2)
   --timeout SEC   Timeout for each engine process (default: 7200)
+  --vllm-arg VALUE  Pass VALUE straight through to the vLLM server; repeatable,
+                    for model-specific flags such as --engram-config.
+  --correctness-arg VALUE  Pass VALUE straight through to correctness.py;
+                    repeatable, for sampling flags such as --ignore-eos.
+  --cudagraph-mode MODE  Graph-capture mode for the compiled tracks (for example
+                    FULL_DECODE_ONLY).  Unset keeps the vLLM preset default.
+  --max-num-seqs N  Server-side concurrency cap (default: vLLM's 32).
   -h, --help      Show this help
 EOF
 }
@@ -40,6 +47,12 @@ PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 REPEATS=2
 TIMEOUT=7200
+DEVICE_SETTLE=${DEVICE_SETTLE:-15}
+DEVICE_WAIT=${DEVICE_WAIT:-1800}
+VLLM_ARGS=()
+CORRECTNESS_ARGS=()
+CUDAGRAPH_MODE=
+MAX_NUM_SEQS=
 while [[ $# -gt 0 ]]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;
@@ -63,6 +76,10 @@ while [[ $# -gt 0 ]]; do
     --gpu-memory-utilization) EXTRA_ARGS+=(--gpu-memory-utilization "$2"); shift 2 ;;
     --repeats) REPEATS=$2; shift 2 ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
+    --vllm-arg) VLLM_ARGS+=("$2"); shift 2 ;;
+    --correctness-arg) CORRECTNESS_ARGS+=("$2"); shift 2 ;;
+    --cudagraph-mode) CUDAGRAPH_MODE=$2; shift 2 ;;
+    --max-num-seqs) MAX_NUM_SEQS=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -82,14 +99,12 @@ PYTHON=${PY:-python}
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_WORKER_MULTIPROC_METHOD=spawn
 export TORCHINDUCTOR_AUTOGRAD_CACHE=0
 export VLLM_USE_V2_MODEL_RUNNER=${VLLM_USE_V2_MODEL_RUNNER:-1} PYTHONUNBUFFERED=1
-mkdir -p "$ROOT/correctness" "$ROOT/_locks"
+mkdir -p "$ROOT/correctness"
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
-LOCKS=$ROOT/_locks
 SERVER_PID=
 BASE_URL=
 EVIDENCE_ARGS=()
 
-"$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES"
 "$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 free_port() {
@@ -99,14 +114,15 @@ free_port() {
 wait_for_device_release() {
   local deadline=$((SECONDS + 300))
   while (( SECONDS < deadline )); do
-    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" >/dev/null 2>&1; then
+    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" \
+        --ignore-processes >/dev/null 2>&1; then
       echo "DEVICES_RELEASED $DEVICES"
       return 0
     fi
     sleep 2
   done
   echo "Timed out waiting for NPU devices to be released: $DEVICES" >&2
-  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES"
+  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
 }
 
 stop_server() {
@@ -125,31 +141,42 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/correctness/$track
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
-    --devices "$DEVICES" --lock-dir "$LOCKS" --cache-dir "$CACHE_ROOT/$track" \
+  bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+    -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+    --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
-    --port "$port" --tp "$TP" --dp "$DP" --max-model-len 8192 "$PREFIX_CACHING" "${EXTRA_ARGS[@]}" \
-    --metadata "$prefix.server.json" -- --seed 0 > "$prefix.server.log" 2>&1 &
+    --port "$port" --tp "$TP" --dp "$DP" --max-model-len 8192 "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" \
+    --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
-  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
+  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" \
+    --timeout "$((TIMEOUT + DEVICE_WAIT))"
 }
 
 for track in eager inductor; do
+  # --cudagraph-mode is only meaningful for the compiled tracks.
+  SERVER_EXTRA=()
+  [[ -n $MAX_NUM_SEQS ]] && SERVER_EXTRA+=(--max-num-seqs "$MAX_NUM_SEQS")
+  if [[ -n $CUDAGRAPH_MODE && $track != eager ]]; then
+    SERVER_EXTRA+=(--cudagraph-mode "$CUDAGRAPH_MODE")
+  fi
   echo "CORRECTNESS_START model=$MODEL track=$track devices=$DEVICES"
   if [[ $DP -eq 1 ]]; then
-    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
-      --devices "$DEVICES" --lock-dir "$LOCKS" --cache-dir "$CACHE_ROOT/$track" \
+    bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+      -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+      "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+      --cache-dir "$CACHE_ROOT/$track" \
       --out "$ROOT/correctness/$track.runtime.json" --timeout "$TIMEOUT" -- \
       "$PYTHON" "$SCRIPTS/correctness.py" "$OPERATION" --model "$MODEL" --track "$track" \
-      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${EXTRA_ARGS[@]}"
+      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" "${CORRECTNESS_ARGS[@]}"
     continue
   fi
   start_server "$track"
   "$PYTHON" "$SCRIPTS/correctness.py" generate --model "$MODEL" --track "$track" \
     --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" \
     --base-url "$BASE_URL" --server-metadata "$ROOT/correctness/$track.server.json" \
-    --request-timeout "$TIMEOUT"
+    --request-timeout "$TIMEOUT" "${CORRECTNESS_ARGS[@]}"
   stop_server
 done
 

@@ -5,9 +5,9 @@ echo "== FINISHED (rc)"
 for f in "$BATCH"/status/*.status; do
   [[ -e $f ]] && echo "  $(basename "$f" .status) rc=$(cat "$f")"
 done
-echo "== CARD LOCKS (running jobs)"
-for c in $CARD_ORDER; do
-  [[ -d $BATCH/cardlocks/card_$c ]] && echo "  card $c -> $(cat "$BATCH/cardlocks/card_$c/job" 2>/dev/null)"
+echo "== RUNNING JOBS (assigned cards)"
+for f in "$BATCH"/cards/*; do
+  [[ -e $f ]] && echo "  $(basename "$f") -> $(cat "$f")"
 done
 echo "== MASTER LOG (last 10, scheduler lines only)"
 grep -E '^[0-9]{4}-' "$BATCH/logs/master.log" 2>/dev/null | tail -n 10
@@ -28,4 +28,4 @@ done
 echo "== FILES_TOUCHED_LAST_30MIN=$(find "$BATCH" -type f -newermt '-30 minutes' 2>/dev/null | grep -v '/cache/' | wc -l)"
 echo "== NPU (memory and test processes; capacity is not assumed)"
 npu-smi info | grep -E '[0-9]+ +/ +[0-9]+|python|VLLM|No running'
-echo "== TEST PROCESSES=$(pgrep -fc 'run_correctness.sh|run_performance.sh|vllm.entrypoints.openai.api_server|vllm bench serve' 2>/dev/null || true)"
+echo "== TEST PROCESSES=$(pgrep -fc 'run_correctness.sh|run_performance.sh|npu_run.sh|vllm.entrypoints.openai.api_server|vllm bench serve' 2>/dev/null || true)"

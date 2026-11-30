@@ -297,13 +297,15 @@ def parse_devices(value, parser):
     return devices
 
 
-def busy_devices(output, devices, max_used_mb):
+def busy_devices(output, devices, max_used_mb, ignore_processes=False):
     """Cards that are absent, have a process, or exceed the HBM usage threshold.
 
     npu-smi prints the per-card data row in two layouts depending on the terminal: with pipes
     between the util / memory / HBM columns, or with those three columns merged into one field.
     The HBM is taken as the last "used / total" pair of that row in either layout; a
-    process-table row (card id and pid in the first two columns) marks the card busy.
+    process-table row (card id and pid in the first two columns) marks the card busy.  With
+    ignore_processes, only HBM counts, which is what a caller wants while npu_run.sh keeps a
+    small holder process on a card it has already reserved.
     """
     busy = set()
     seen = set()
@@ -321,7 +323,8 @@ def busy_devices(output, devices, max_used_mb):
                 seen.add(current_card)
         if current_card not in selected:
             continue
-        if len(fields) >= 3 and first and first[0].isdigit() and fields[2].isdigit():
+        if not ignore_processes and len(fields) >= 3 and first and first[0].isdigit() \
+                and fields[2].isdigit():
             busy.add(int(current_card))
         pairs = re.findall(r"(\d+)\s*/\s*(\d+)", " ".join(fields[1:]))
         if pairs and int(pairs[-1][0]) > max_used_mb:
@@ -344,37 +347,10 @@ def check_devices(args, parser):
         raise SystemExit(f"failed to execute npu-smi info: {error}")
     if completed.returncode != 0:
         raise SystemExit(f"npu-smi info failed: {completed.stdout.strip()}")
-    busy = busy_devices(completed.stdout, devices, args.max_used_mb)
+    busy = busy_devices(completed.stdout, devices, args.max_used_mb, args.ignore_processes)
     if busy:
         raise SystemExit("NPU devices unavailable or not idle: " + ",".join(map(str, busy)))
     print("DEVICES_IDLE " + ",".join(map(str, devices)), flush=True)
-
-
-def execute_with_locks(args, command, environment, devices):
-    locks = []
-    if devices:
-        try:
-            import fcntl
-        except ImportError:
-            raise SystemExit("device locking requires Linux fcntl")
-        args.lock_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        for device in devices:
-            lock = (args.lock_dir / f"npu_{device}.lock").open("w")
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                lock.close()
-                raise SystemExit(f"NPU device {device} is already locked")
-            locks.append(lock)
-        if devices:
-            environment["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(device) for device in devices)
-            print(f"DEVICES_LOCKED {environment['ASCEND_RT_VISIBLE_DEVICES']}", flush=True)
-        return execute(command, args.timeout, environment)
-    finally:
-        for lock in locks:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            lock.close()
 
 
 def exec_command(args, parser):
@@ -389,9 +365,9 @@ def exec_command(args, parser):
         parser.error("--timeout must be positive")
     if args.cache_dir.exists() and not args.cache_dir.is_dir():
         parser.error(f"cache path is not a directory: {args.cache_dir}")
-    devices = parse_devices(args.devices, parser)
-    if devices and not args.lock_dir:
-        parser.error("--lock-dir is required with --devices")
+    # npu_run.sh has already selected and reserved the cards; record the same
+    # device list so runtime.json stays self-describing.
+    devices = parse_devices(os.environ.get("ASCEND_RT_VISIBLE_DEVICES", ""), parser)
     cache_state = "warm" if args.cache_dir.exists() and any(args.cache_dir.iterdir()) else "cold"
     cache_dir = args.cache_dir.resolve()
     paths = {"VLLM_CACHE_ROOT": cache_dir / "vllm_cache",
@@ -404,12 +380,18 @@ def exec_command(args, parser):
         paths["TORCH_COMPILE_DEBUG_DIR"].mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment.update({name: str(path) for name, path in paths.items()})
+    if devices:
+        environment["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(device) for device in devices)
     run_command = command
     if args.workspace:
         workspace = args.workspace.resolve()
-        # A workspace env.sh may export cache variables unconditionally, so re-apply
-        # the per-run cache paths after sourcing it; otherwise runs share caches.
+        # A workspace env.sh may export cache or device variables unconditionally, so
+        # re-apply the per-run values after sourcing it; otherwise runs share caches or
+        # land on the wrong cards.
         exports = " ".join(f"export {name}={shlex.quote(str(path))}" for name, path in paths.items())
+        if devices:
+            exports += " export ASCEND_RT_VISIBLE_DEVICES=" \
+                       + shlex.quote(",".join(str(device) for device in devices))
         run_command = ["bash", "-lc",
                        f"cd {shlex.quote(str(workspace))} && source ./env.sh && {exports} "
                        f"&& exec {shlex.join(command)}"]
@@ -421,7 +403,7 @@ def exec_command(args, parser):
     args.out.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     print("RUNTIME " + json.dumps(state, ensure_ascii=False), flush=True)
     try:
-        return_code = execute_with_locks(args, run_command, environment, devices)
+        return_code = execute(run_command, args.timeout, environment)
     except BaseException:
         state["return_code"] = 130
         args.out.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -437,14 +419,14 @@ def main():
     device_parser = subparsers.add_parser("check-devices", help="Check that selected NPUs have no processes or significant HBM use.")
     device_parser.add_argument("--devices", required=True)
     device_parser.add_argument("--max-used-mb", type=int, default=8192)
+    device_parser.add_argument("--ignore-processes", action="store_true",
+                               help="Check HBM only; ignore process rows left by a device holder.")
     device_parser.set_defaults(handler=check_devices)
-    exec_parser = subparsers.add_parser("exec", help="Run a command with caches, optional device locks and supervision.")
+    exec_parser = subparsers.add_parser("exec", help="Run a command with per-run caches and supervision.")
     exec_parser.add_argument("--cache-dir", type=Path, required=True)
     exec_parser.add_argument("--out", type=Path, required=True)
     exec_parser.add_argument("--workspace", type=Path)
     exec_parser.add_argument("--compile-debug-dir", type=Path)
-    exec_parser.add_argument("--devices")
-    exec_parser.add_argument("--lock-dir", type=Path)
     exec_parser.add_argument("--timeout", type=int, default=3600)
     exec_parser.add_argument("command", nargs=argparse.REMAINDER)
     exec_parser.set_defaults(handler=exec_command)

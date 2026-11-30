@@ -51,6 +51,8 @@ ALLOW_RESPONSE_ANOMALIES=
 PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 TIMEOUT=10800
+DEVICE_SETTLE=${DEVICE_SETTLE:-15}
+DEVICE_WAIT=${DEVICE_WAIT:-1800}
 while [[ $# -gt 0 ]]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;
@@ -107,13 +109,11 @@ if [[ -n $MMLU_NUM_PROMPTS ]]; then FIXED_ARGS+=(--mmlu-num-prompts "$MMLU_NUM_P
 if [[ -n $GSM8K_NUM_PROMPTS ]]; then FIXED_ARGS+=(--gsm8k-num-prompts "$GSM8K_NUM_PROMPTS"); fi
 if [[ -n $GPQA_NUM_PROMPTS ]]; then FIXED_ARGS+=(--gpqa-num-prompts "$GPQA_NUM_PROMPTS"); fi
 if [[ -n $GPQA_DATASET ]]; then FIXED_ARGS+=(--gpqa-dataset "$GPQA_DATASET"); fi
-mkdir -p "$ROOT/accuracy" "$ROOT/_locks"
+mkdir -p "$ROOT/accuracy"
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
-LOCKS=$ROOT/_locks
 SERVER_PID=
 BASE_URL=
 
-"$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES"
 "$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 free_port() {
@@ -135,14 +135,17 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/accuracy/$track
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
-    --devices "$DEVICES" --lock-dir "$LOCKS" --cache-dir "$CACHE_ROOT/$track" \
+  bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+    -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+    --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
     --port "$port" --tp "$TP" "$PREFIX_CACHING" "${EXTRA_ARGS[@]}" \
     --metadata "$prefix.server.json" -- --seed 0 > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
-  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"
+  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" \
+    --timeout "$((TIMEOUT + DEVICE_WAIT))"
 }
 
 for track in eager inductor; do

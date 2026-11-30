@@ -11,6 +11,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 
 - 不假定 NPU 数量、单卡容量、可见卡号或空闲状态。开跑前用 `npu-smi info` 确认实际可见设备，再用 `runtime.py check-devices` 检查真正可用的显存；两者不一致时以运行时检查为准。
 - `CARD_ORDER` 只包含本批允许使用的空闲卡，按偏好排序；`MAX_CARDS` 不能超过其中可同时使用的卡数。共享机器上不抢占、不终止其他用户的进程。TP2 任务必须一次拿到两张空闲卡，传给服务的卡号保持升序。
+- 设备等待、占位和运行期外来进程检测由 `tests/benchmark/npu_run.sh` 统一负责；调度器只分配不同卡号，不再自己加锁或轮询。
 - 大模型的 TP 由权重和单卡可用容量决定，不按固定机型或固定 TP 写死；找不到能容纳权重的配置时，先记录容量不足，不启动注定失败的任务。
 - 报告和状态输出都从实际设备读取容量与用量，不硬编码单卡总显存。环境快照保留实际卡数、设备 ID、软件版本和缓存路径。
 
@@ -31,7 +32,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 
 **选卡**
 
-- 不在计划阶段指定卡号；每个任务启动时才用 `runtime.py check-devices` 找空闲卡，拿到后用目录锁占住，结束释放。扫描顺序取 `CARD_ORDER`，只覆盖本批允许使用的设备。
+- 不在计划阶段指定卡号；调度器按 `CARD_ORDER` 给每个任务分配不同的卡，并保持 `MAX_CARDS` 预算。真正的等待与占位由 runner 里的 `npu_run.sh` 完成：等到这些卡空闲，挂占位进程，静置复核，任务结束再释放。别的租户占着某张卡时，runner 会等，不会抢。
 - 并发任务合计不超过卡预算；TP2 要同时拿到 2 张卡；传给 vLLM 的卡列表升序。不抢占别人的卡，没空闲就等。
 
 **开跑前核对**
@@ -39,7 +40,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 - 安装的 torch_npu 必须等于源码 HEAD：`diff -rq site-packages/torch_npu/_inductor <源码树>/torch_npu/_inductor` 出现 `differ` 就重建安装（先构建成功，再卸旧装新，不 checkout 到别的提交）。
 - 每个任务用结果目录下自己的空缓存；开跑后抽查运行中服务的 `/proc/<pid>/environ`，`VLLM_CACHE_ROOT`、`TORCHINDUCTOR_CACHE_DIR`、`TRITON_CACHE_DIR` 都要在该任务的 `perf/cache/<track>/` 或 `acc/cache/<track>/` 下。
 - 服务器上的脚本副本逐文件比 md5；模型路径、ShareGPT 数据集、磁盘空间先确认。
-- 调度器改过就先空跑：`BATCH=<临时目录> PHASE=performance DRY_RUN=10 bash ./run_all.sh`，再用 `PHASE=correctness` 空跑；看选卡、预算、TP2 升序、阶段状态命名、无残留锁。
+- 调度器改过就先空跑：`BATCH=<临时目录> PHASE=performance DRY_RUN=10 bash ./run_all.sh`，再用 `PHASE=correctness` 空跑；看卡号分配、预算、TP2 升序、阶段状态命名、无残留 `cards/` 记录。
 
 **运行方式**
 
@@ -76,13 +77,13 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 |---|---|---|
 | `scripts/jobs.txt` | 任务清单，每行 `名字\|权重路径\|tp\|额外参数` | 跑哪些模型在这里改；`#` 开头的行忽略 |
 | `scripts/common.sh` | 路径和开关 | 全部可用环境变量覆盖：`V`、`BATCH`、`SCRIPTS`、`ROUNDS`（2）、`MAX_CARDS`（4）、`CAPTURE`（1024）、`CARD_ORDER`（可用卡偏好顺序）、`CORRECTNESS_REPEATS`（1）、`DEEPSEEK`（1） |
-| `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、动态选卡、卡锁、预算；performance 结束后按 `DEEPSEEK` 接 DeepSeek，correctness 不接 | `PHASE=performance BATCH=... MAX_CARDS=4 ROUNDS=3 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
+| `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、分配不同卡号、预算；实际等待和占位交给 runner 里的 `npu_run.sh`；performance 结束后按 `DEEPSEEK` 接 DeepSeek，correctness 不接 | `PHASE=performance BATCH=... MAX_CARDS=4 ROUNDS=3 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
 | `scripts/deepseek.sh` | DeepSeek 阶段：动态选卡（默认 4 张）、`/dev/shm` 扩到 512G 并恢复、DP4/EP4 + capture 32 + decode-only 跑 1 轮，可选接正确性 | 可调 `DS_CARDS`(4) `DS_CTX`(40960) `DS_CAPTURE`(32) `DS_SEQS`(16) `DS_BATCHED`(2048) `DS_QPS`(4,16,inf) `DS_CORRECTNESS`(0) |
 | `scripts/deepseek_correctness.sh` | 逐 token 正确性：eager 参照 vs inductor 候选 | 需要 benchmark 副本支持 `--vllm-arg/--correctness-arg/--cudagraph-mode/--max-num-seqs`；用 `--ignore-eos` 强制 1024 token |
 | `scripts/patch_dsv41_inductor.py` | 给 torch 打两处 DeepSeek 必需的补丁，`--check/--apply/--revert` | 不打补丁 Inductor track 在 warmup 必崩；只影响编译路径，default track 不受影响 |
 | `scripts/deepseek_profile.sh` | **单独工具，不在批次里**：两条 track 各起一次服务，`/start_profile` 采固定 decode 窗口，`msprof --export` 后用 `analyze_profile.py` 按 kernel 聚合 | `DS_DEVICES` 不设就自己扫 4 张空闲卡；辅助脚本 `profile_driver.py`、`analyze_profile.py` 只在它内部用 |
-| `scripts/status.sh` | 进度：已完成任务、卡锁、主日志尾、两种阶段的运行日志、最近 30 分钟新文件数、NPU 实际用量 | 同时兼容 `performance_`、`correctness_` 和旧的 `perf_` 日志；卡片总容量从设备输出读取，不写死 |
-| `scripts/stop.sh` | 停批次：按脚本名匹配 `run_all.sh`/`run_performance.sh`/`run_correctness.sh`/`deepseek.sh`（不看路径、不匹配自身），SIGKILL 整棵进程树，清卡锁，恢复 `/dev/shm`，几秒完成 | 会停容器里所有这样的批次 |
+| `scripts/status.sh` | 进度：已完成任务、在跑任务与占用卡（`cards/`）、主日志尾、两种阶段的运行日志、最近 30 分钟新文件数、NPU 实际用量 | 同时兼容 `performance_`、`correctness_` 和旧的 `perf_` 日志；卡片总容量从设备输出读取，不写死 |
+| `scripts/stop.sh` | 停批次：按脚本名匹配 `run_all.sh`/`run_performance.sh`/`run_correctness.sh`/`npu_run.sh`/`deepseek.sh`（不看路径、不匹配自身），SIGKILL 整棵进程树，清 `cards/` 记录，恢复 `/dev/shm`，几秒完成 | 会停容器里所有这样的批次 |
 | `scripts/summarize.py` | compare JSON → Markdown + `summary.json` | `--entry NAME=PERF_DIR --rounds N`，有重试结果就用重试目录 |
 | `scripts/make_report_tables.py` | 从 `summary.json` 生成总览、编译复用、与上一批对比、详细表 | 第二个参数是上一批 `summary.json`；本批路径在 `--batch` 下按 `<模型>/perf/performance` 找日志 |
 | `scripts/validate_results.py` | 收尾校验：状态与任务清单、compare 数量、Inductor 证据、捕获设置、缓存路径/状态、请求完整性；同时校验正确性 compare 和证据 | `--batch BATCH --jobs jobs.txt --rounds N [--capture 1024] [--acc NAME=ACC_DIR]`；PASS/PARTIAL/FAIL 分别返回 0/1/2，任务失败与结果不完整分开报告 |

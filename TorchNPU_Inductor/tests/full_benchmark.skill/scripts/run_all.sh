@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Master scheduler for one benchmark phase.  Jobs are launched only after a
-# runtime idle check, within MAX_CARDS, and each job holds directory locks until
-# its process tree exits.
+# Master scheduler for one benchmark phase.  It assigns distinct cards within
+# MAX_CARDS; the runner reserves them through npu_run.sh, which waits for them,
+# holds them, and releases them when the job exits.
 set -uo pipefail
 ORCH=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$ORCH/common.sh"
@@ -15,7 +15,7 @@ if [[ $PHASE == performance ]]; then
 else
   RUNNER=run_correctness.sh
 fi
-mkdir -p "$BATCH/logs" "$BATCH/status" "$BATCH/cardlocks"
+mkdir -p "$BATCH/logs" "$BATCH/status" "$BATCH/cards"
 exec 9> "$BATCH/.master.lock"
 flock -n 9 || { echo "MASTER_ALREADY_RUNNING"; exit 1; }
 
@@ -24,7 +24,7 @@ if pgrep -f "$RUNNER.*$BATCH" >/dev/null; then
   pgrep -af "$RUNNER.*$BATCH" | cut -c1-200 >&2
   exit 1
 fi
-rm -rf "$BATCH"/cardlocks/*
+rm -rf "$BATCH"/cards/*
 cp "$ORCH"/*.sh "$ORCH/jobs.txt" "$ORCH/summarize.py" \
   "$ORCH/make_report_tables.py" "$ORCH/validate_results.py" "$BATCH/" 2>/dev/null
 (cd "$SCRIPTS" && md5sum -- * .gitattributes .gitignore) > "$BATCH/benchmark_scripts_md5.txt"
@@ -39,23 +39,21 @@ while IFS= read -r line; do
 done < "$JOBS_FILE"
 (( ${#JOBS[@]} )) || { echo "no jobs in $JOBS_FILE" >&2; exit 2; }
 
-release() { local c; for c in "$@"; do rm -rf "$BATCH/cardlocks/card_$c"; done; }
-count_cards() { local n=0 c; for c in $CARD_ORDER; do [[ -d $BATCH/cardlocks/card_$c ]] && n=$((n + 1)); done; echo "$n"; }
 card_idle() { python "$SCRIPTS/runtime.py" check-devices --devices "$1" >/dev/null 2>&1; }
 
-# acquire NEED cards -> CARDS=(...); on failure releases whatever it took
-acquire() {
+# The scheduler only assigns distinct cards and keeps the MAX_CARDS budget.  The
+# runner it launches reserves those exact cards with npu_run.sh, waits for them if
+# another tenant still holds one, and releases them when the job exits.
+declare -A IN_USE=() JOB_CARDS=()
+assign() {
   local need=$1 c
   CARDS=()
   for c in $CARD_ORDER; do
     (( ${#CARDS[@]} >= need )) && break
-    if mkdir "$BATCH/cardlocks/card_$c" 2>/dev/null; then
-      if card_idle "$c"; then CARDS+=("$c"); else rm -rf "$BATCH/cardlocks/card_$c"; fi
-    fi
+    [[ -n ${IN_USE[$c]:-} ]] && continue
+    card_idle "$c" && CARDS+=("$c")
   done
-  (( ${#CARDS[@]} >= need )) && return 0
-  release "${CARDS[@]}"
-  return 1
+  (( ${#CARDS[@]} >= need ))
 }
 
 run_job() {
@@ -64,7 +62,7 @@ run_job() {
   [[ -n $extra ]] && read -r -a extra_args <<< "$extra"
   log "JOB_START phase=$PHASE name=$name model=$model tp=$tp cards=$cards"
   if [[ -n ${DRY_RUN:-} ]]; then
-    # dry run: stand in for the real job so scheduling and card locks can be checked
+    # dry run: stand in for the real job so assignment and the card budget can be checked
     sleep "$DRY_RUN"
     rc=0
   elif [[ $PHASE == performance ]]; then
@@ -84,18 +82,18 @@ run_job() {
     rc=${PIPESTATUS[0]}
   fi
   echo "$rc" > "$BATCH/status/${PHASE}_$name.status"
+  rm -f "$BATCH/cards/$name"
   log "JOB_END phase=$PHASE name=$name rc=$rc"
   return "$rc"
 }
 
 launch() {
   local name=$1 model=$2 tp=$3 extra=$4 cards=$5 c
-  for c in ${cards//,/ }; do echo "$name" > "$BATCH/cardlocks/card_$c/job"; done
-  (
-    trap "release ${cards//,/ }" EXIT
-    run_job "$name" "$model" "$tp" "$extra" "$cards"
-  ) &
+  for c in ${cards//,/ }; do IN_USE[$c]="$name"; done
+  echo "$cards" > "$BATCH/cards/$name"
+  ( run_job "$name" "$model" "$tp" "$extra" "$cards" ) &
   RUNNING[$!]="$name"
+  JOB_CARDS[$!]="$cards"
 }
 
 declare -A RUNNING=()
@@ -108,16 +106,18 @@ while (( ${#pending[@]} || ${#RUNNING[@]} )); do
     if [[ -f $BATCH/status/${PHASE}_$name.status ]] || ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid" 2>/dev/null
       log "JOB_REAP phase=$PHASE name=$name rc=$(cat "$BATCH/status/${PHASE}_$name.status" 2>/dev/null || echo unknown)"
-      unset "RUNNING[$pid]"
+      cards=${JOB_CARDS[$pid]:-}
+      for c in ${cards//,/ }; do unset "IN_USE[$c]"; done
+      unset "RUNNING[$pid]" "JOB_CARDS[$pid]"
     fi
   done
   launched=0
   if (( ${#pending[@]} )); then
-    used=$(count_cards)
+    used=${#IN_USE[@]}
     for ((i = 0; i < ${#pending[@]}; i++)); do
       IFS='|' read -r name model tp extra <<< "${pending[$i]}"
       (( used + tp > MAX_CARDS )) && continue
-      if acquire "$tp"; then
+      if assign "$tp"; then
         # CANN rejects a descending ASCEND_RT_VISIBLE_DEVICES, so hand over ascending ids
         cards=$(printf '%s\n' "${CARDS[@]}" | sort -n | paste -sd,)
         pending=("${pending[@]:0:i}" "${pending[@]:i+1}")

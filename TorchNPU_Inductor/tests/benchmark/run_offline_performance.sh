@@ -35,6 +35,8 @@ SHAREGPT=
 TESTS="latency throughput"
 REPEATS=3
 TIMEOUT=21600
+DEVICE_SETTLE=${DEVICE_SETTLE:-15}
+DEVICE_WAIT=${DEVICE_WAIT:-1800}
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -80,12 +82,10 @@ PYTHON=${PY:-python}
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_WORKER_MULTIPROC_METHOD=spawn
 export TORCHINDUCTOR_AUTOGRAD_CACHE=0
 export VLLM_USE_V2_MODEL_RUNNER=${VLLM_USE_V2_MODEL_RUNNER:-1} PYTHONUNBUFFERED=1
-mkdir -p "$ROOT/offline_performance"/{default,inductor,compare} "$ROOT/_locks"
+mkdir -p "$ROOT/offline_performance"/{default,inductor,compare}
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
-LOCKS=$ROOT/_locks
 COMPARISONS=()
 
-"$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES"
 "$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 run_one() {
@@ -96,8 +96,10 @@ run_one() {
   if [[ $test == throughput ]]; then
     dataset_args=(--dataset-path "$SHAREGPT")
   fi
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
-    --devices "$DEVICES" --lock-dir "$LOCKS" --cache-dir "$CACHE_ROOT/$track" \
+  bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+    -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+    --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/offline_performance.py" run --benchmark "$test" --track "$track" \
     --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]}" \

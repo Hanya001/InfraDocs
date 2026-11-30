@@ -21,6 +21,10 @@ Options:
   --mtp-tokens N Number of speculative tokens (default: 1)
   --max-model-len N  Override maximum model context length
   --max-num-seqs N  Override maximum number of sequences per iteration (default: 32)
+  --cudagraph-mode MODE  Graph capture mode for both tracks, e.g. FULL_DECODE_ONLY
+                   (default: leave vLLM's choice). Only valid for default/inductor.
+  --tracks LIST   Space- or comma-separated tracks to run (default: "default inductor").
+                   Runs with one track skip the default/inductor comparison.
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
   --vllm-arg VALUE Pass VALUE straight through to the vLLM server; repeatable, for
                    options this script does not wrap (for example --block-size 128)
@@ -50,8 +54,12 @@ PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 VLLM_ARGS=()
 MAX_NUM_SEQS=()
+CUDAGRAPH_MODE=
+TRACKS="default inductor"
 REPEATS=3
 TIMEOUT=21600
+DEVICE_SETTLE=${DEVICE_SETTLE:-15}
+DEVICE_WAIT=${DEVICE_WAIT:-1800}
 CAPTURE_SIZE=
 CAPTURE_ARGS=()
 QPS_LIST="1 4 16 inf"
@@ -79,6 +87,8 @@ while [[ $# -gt 0 ]]; do
     --max-model-len) EXTRA_ARGS+=(--max-model-len "$2"); shift 2 ;;
     --gpu-memory-utilization) EXTRA_ARGS+=(--gpu-memory-utilization "$2"); shift 2 ;;
     --max-num-seqs) MAX_NUM_SEQS=(--max-num-seqs "$2"); shift 2 ;;
+    --cudagraph-mode) CUDAGRAPH_MODE=$2; shift 2 ;;
+    --tracks) TRACKS=${2//,/ }; shift 2 ;;
     --vllm-arg) VLLM_ARGS+=("$2"); shift 2 ;;
     --repeats) REPEATS=$2; shift 2 ;;
     --capture-size) CAPTURE_SIZE=$2; shift 2 ;;
@@ -112,6 +122,11 @@ if [[ -n $CAPTURE_SIZE ]]; then
   CAPTURE_ARGS=(--max-cudagraph-capture-size "$CAPTURE_SIZE" --cudagraph-capture-sizes $LADDER)
 fi
 [[ $LOAD_RETRIES =~ ^[0-9]+$ ]] || { echo 'Invalid load retries' >&2; exit 2; }
+for _track in $TRACKS; do
+  [[ $_track == default || $_track == inductor ]] || { echo 'Invalid track in --tracks' >&2; exit 2; }
+done
+CUDAGRAPH_ARGS=()
+[[ -n $CUDAGRAPH_MODE ]] && CUDAGRAPH_ARGS=(--cudagraph-mode "$CUDAGRAPH_MODE")
 IFS=',' read -r -a CARDS <<< "$DEVICES"
 [[ ${#CARDS[@]} -eq $((TP * DP)) ]] || { echo 'The number of devices must equal TP * DP' >&2; exit 2; }
 
@@ -121,14 +136,12 @@ PYTHON=${PY:-python}
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_WORKER_MULTIPROC_METHOD=spawn
 export TORCHINDUCTOR_AUTOGRAD_CACHE=0
 export VLLM_USE_V2_MODEL_RUNNER=${VLLM_USE_V2_MODEL_RUNNER:-1} PYTHONUNBUFFERED=1
-mkdir -p "$ROOT/performance" "$ROOT/_locks"
+mkdir -p "$ROOT/performance"
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
-LOCKS=$ROOT/_locks
 SERVER_PID=
 BASE_URL=
 COMPARISONS=()
 
-"$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES"
 "$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 free_port() {
@@ -138,14 +151,15 @@ free_port() {
 wait_for_device_release() {
   local deadline=$((SECONDS + 300))
   while (( SECONDS < deadline )); do
-    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" >/dev/null 2>&1; then
+    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" \
+        --ignore-processes >/dev/null 2>&1; then
       echo "DEVICES_RELEASED $DEVICES"
       return 0
     fi
     sleep 2
   done
   echo "Timed out waiting for NPU devices to be released: $DEVICES" >&2
-  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES"
+  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
 }
 
 stop_server() {
@@ -164,15 +178,18 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/performance/$track.repeat$round
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
-    --devices "$DEVICES" --lock-dir "$LOCKS" --cache-dir "$CACHE_ROOT/$track" \
+  bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+    -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+    --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
     --port "$port" --tp "$TP" --dp "$DP" "$PREFIX_CACHING" "${CAPTURE_ARGS[@]}" "${EXTRA_ARGS[@]}" \
-    "${MAX_NUM_SEQS[@]}" \
+    "${MAX_NUM_SEQS[@]}" "${CUDAGRAPH_ARGS[@]}" \
     --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
-  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
+  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" \
+    --timeout "$((TIMEOUT + DEVICE_WAIT))"
 }
 
 # Run one load; a load whose requests fail or come back incomplete is re-run on the
@@ -218,6 +235,11 @@ compare_loads() {
   local round=$1 qps input_len output
   [[ $QPS_LIST == none ]] || for qps in $QPS_LIST; do
     output=$ROOT/performance/compare/sharegpt_qps_${qps}_repeat${round}.json
+    if [[ ! -f $ROOT/performance/default/sharegpt_qps_${qps}_repeat${round}.json ||
+          ! -f $ROOT/performance/inductor/sharegpt_qps_${qps}_repeat${round}.json ]]; then
+      echo "COMPARE_SKIPPED load=sharegpt_qps_${qps} round=$round reason=single_track"
+      continue
+    fi
     "$PYTHON" "$SCRIPTS/performance.py" compare \
       --reference "$ROOT/performance/default/sharegpt_qps_${qps}_repeat${round}.json" \
       --candidate "$ROOT/performance/inductor/sharegpt_qps_${qps}_repeat${round}.json" \
@@ -226,6 +248,11 @@ compare_loads() {
   done
   [[ $SKIP_LONG == 1 ]] || for input_len in 8192 32768; do
     output=$ROOT/performance/compare/random_${input_len}_1024_repeat${round}.json
+    if [[ ! -f $ROOT/performance/default/random_${input_len}_1024_repeat${round}.json ||
+          ! -f $ROOT/performance/inductor/random_${input_len}_1024_repeat${round}.json ]]; then
+      echo "COMPARE_SKIPPED load=random_${input_len}_1024 round=$round reason=single_track"
+      continue
+    fi
     "$PYTHON" "$SCRIPTS/performance.py" compare \
       --reference "$ROOT/performance/default/random_${input_len}_1024_repeat${round}.json" \
       --candidate "$ROOT/performance/inductor/random_${input_len}_1024_repeat${round}.json" \
@@ -235,7 +262,7 @@ compare_loads() {
 }
 
 for ((round=1; round<=REPEATS; round++)); do
-  for track in default inductor; do
+  for track in $TRACKS; do
     echo "PERFORMANCE_START model=$MODEL round=$round track=$track devices=$DEVICES"
     start_server "$track" "$round"
     run_loads "$track" "$round"
@@ -251,5 +278,9 @@ for ((round=1; round<=REPEATS; round++)); do
   done
   compare_loads "$round"
 done
-"$PYTHON" "$SCRIPTS/report.py" "${COMPARISONS[@]}" --out "$ROOT/performance/SUMMARY.md"
-cat "$ROOT/performance/SUMMARY.md"
+if (( ${#COMPARISONS[@]} )); then
+  "$PYTHON" "$SCRIPTS/report.py" "${COMPARISONS[@]}" --out "$ROOT/performance/SUMMARY.md"
+  cat "$ROOT/performance/SUMMARY.md"
+else
+  echo "SUMMARY_SKIPPED no comparisons (single-track run)"
+fi
