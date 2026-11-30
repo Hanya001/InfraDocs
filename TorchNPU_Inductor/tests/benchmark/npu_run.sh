@@ -47,7 +47,7 @@ COOL_SECONDS=${NPU_RUN_COOL_SECONDS:-180}
 HOLD_UP=60      # 等占位进程就位的上限秒数（import torch 要几秒）
 MON=6           # 运行期采样间隔秒
 
-log() { printf '[npu_run] %s\n' "$*" >&2; }
+log() { printf '[npu_run] %s %s\n' "$(date -Is)" "$*" >&2; }
 usage() { sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; }
 
 declare -A HBM=() UTIL=() ROWS=() NSPID=() MEM=() HPID=() COOL=()
@@ -360,8 +360,13 @@ foreign_on_chosen() {
 }
 
 settle_verify() {
-  local f c
-  log "选中卡 [${CARDS_CSV}]，占位方式 [$(grep -ho '[a-z]* OK$' "$TMP"/holder.*.log 2>/dev/null | tr '\n' ' ')]，静置 ${SETTLE}s 后复核"
+  local f c how=""
+  # Read only the current selection's holder logs; earlier retry attempts leave
+  # their own holder.<card>.log in TMP and must not leak into this line.
+  for c in "${CHOSEN[@]}"; do
+    how+="$(grep -ho '[a-z]* OK$' "$TMP/holder.$c.log" 2>/dev/null) "
+  done
+  log "选中卡 [${CARDS_CSV}]，占位方式 [${how% } ]，静置 ${SETTLE}s 后复核"
   sleep "$SETTLE"
   refresh
   if [ "${#HPID[@]}" -gt 0 ]; then

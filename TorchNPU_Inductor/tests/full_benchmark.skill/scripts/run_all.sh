@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Master scheduler for one benchmark phase.  It only enforces the MAX_CARDS
-# budget and records status/logs; each runner passes CARD_ORDER to npu_run.sh,
-# which picks the cards, waits for them, holds them, and releases them.
+# budget and records status/logs; npu_run.sh wraps each runner, picks the cards
+# from CARD_ORDER, waits for them, holds them, and releases them.
 set -uo pipefail
 ORCH=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$ORCH/common.sh"
@@ -40,8 +40,8 @@ done < "$JOBS_FILE"
 (( ${#JOBS[@]} )) || { echo "no jobs in $JOBS_FILE" >&2; exit 2; }
 
 # The scheduler tracks only how many cards the running jobs ask for.  It does not
-# pick or check cards; each runner hands CARD_ORDER to npu_run.sh as candidates and
-# npu_run picks from whatever is actually free.
+# pick or check cards; it gives CARD_ORDER to npu_run.sh, which picks from whatever
+# is actually free and then runs the runner.
 CANDIDATES=$(echo "$CARD_ORDER" | tr -s ' ' ',')
 declare -A RUNNING_TP=()
 USED_TP=0
@@ -59,14 +59,18 @@ run_job() {
     # Job output goes to its own log file and, with the job name as prefix, to this script's
     # stdout, so a caller that runs "bash ./run_all.sh 2>&1 | tee -a master.log" sees every job
     # log live. PIPESTATUS[0] keeps the benchmark runner's exit code.
-    bash "$SCRIPTS/run_performance.sh" --model "$model" --workspace "$WS" \
-      --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" --devices "$candidates" --tp "$tp" \
+    bash "$SCRIPTS/npu_run.sh" run -n "$tp" -d "$candidates" \
+      -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+      bash "$SCRIPTS/run_performance.sh" --model "$model" --workspace "$WS" \
+      --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
       --capture-size "$CAPTURE" --repeats "$ROUNDS" "${extra_args[@]}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/performance_$name.log"
     rc=${PIPESTATUS[0]}
   else
-    bash "$SCRIPTS/run_correctness.sh" --model "$model" --workspace "$WS" \
-      --results "$BATCH/$name/acc" --devices "$candidates" --tp "$tp" \
+    bash "$SCRIPTS/npu_run.sh" run -n "$tp" -d "$candidates" \
+      -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+      bash "$SCRIPTS/run_correctness.sh" --model "$model" --workspace "$WS" \
+      --results "$BATCH/$name/acc" --devices '{devices}' --tp "$tp" \
       --repeats "$CORRECTNESS_REPEATS" "${extra_args[@]}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/correctness_$name.log"
     rc=${PIPESTATUS[0]}

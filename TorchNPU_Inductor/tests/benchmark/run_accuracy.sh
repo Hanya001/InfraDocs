@@ -51,8 +51,6 @@ ALLOW_RESPONSE_ANOMALIES=
 PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 TIMEOUT=10800
-DEVICE_SETTLE=${DEVICE_SETTLE:-15}
-DEVICE_WAIT=${DEVICE_WAIT:-1800}
 while [[ $# -gt 0 ]]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;
@@ -92,7 +90,7 @@ done
 [[ -d $AISBENCH_HOME && -d $MMLU && -d $GSM8K ]] || { echo 'Invalid AISBench or dataset directory' >&2; exit 2; }
 [[ $TP =~ ^[1-9][0-9]*$ && $NUM_PROMPTS =~ ^[1-9][0-9]*$ && $TIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid TP, prompt count or timeout' >&2; exit 2; }
 IFS=',' read -r -a CARDS <<< "$DEVICES"
-[[ ${#CARDS[@]} -ge $TP ]] || { echo 'Need at least TP candidate devices' >&2; exit 2; }
+[[ ${#CARDS[@]} -eq $TP ]] || { echo 'The number of devices must equal TP' >&2; exit 2; }
 
 SCRIPTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$WORKSPACE/env.sh" || exit 2
@@ -135,21 +133,18 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/accuracy/$track
-  bash "$SCRIPTS/npu_run.sh" run -n "$TP" -d "$DEVICES" \
-    -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
-    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
     --port "$port" --tp "$TP" "$PREFIX_CACHING" "${EXTRA_ARGS[@]}" \
     --metadata "$prefix.server.json" -- --seed 0 > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
-  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" \
-    --timeout "$((TIMEOUT + DEVICE_WAIT))"
+  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"
 }
 
 for track in eager inductor; do
-  echo "ACCURACY_START model=$MODEL track=$track candidates=$DEVICES"
+  echo "ACCURACY_START model=$MODEL track=$track devices=$DEVICES"
   start_server "$track"
   "$PYTHON" "$SCRIPTS/accuracy.py" run --model "$MODEL" --base-url "$BASE_URL" \
     --label "$track" --out "$ROOT/accuracy/$track" \

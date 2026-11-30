@@ -11,6 +11,8 @@ SHAREGPT=$V/datasets/ShareGPT_V3_unfiltered_cleaned_split.json
 CAPTURE=${CAPTURE:-1024}
 ROUNDS=${ROUNDS:-2}
 MAX_CARDS=${MAX_CARDS:-4}
+DEVICE_SETTLE=${DEVICE_SETTLE:-15}
+DEVICE_WAIT=${DEVICE_WAIT:-1800}
 CORRECTNESS_REPEATS=${CORRECTNESS_REPEATS:-1}
 # Scheduler candidate cards in preference order.  Override this on a shared machine
 # when some devices are reserved by another user; use the IDs visible in npu-smi.

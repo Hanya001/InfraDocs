@@ -10,7 +10,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 ## 环境适配
 
 - 不假定 NPU 数量、单卡容量、可见卡号或空闲状态。开跑前用 `npu-smi info` 确认实际可见设备，再用 `runtime.py check-devices` 检查真正可用的显存；两者不一致时以运行时检查为准。
-- `CARD_ORDER` 只包含本批允许使用的卡，按偏好排序，作为候选列表传给 `npu_run.sh`；`MAX_CARDS` 不能超过其中可同时使用的卡数。共享机器上不抢占、不终止其他用户的进程。TP2 任务必须一次拿到两张空闲卡，传给服务的卡号保持升序。
+- `CARD_ORDER` 只包含本批允许使用的卡，按偏好排序，由调度器作为候选列表传给 `npu_run.sh`；`MAX_CARDS` 不能超过其中可同时使用的卡数。共享机器上不抢占、不终止其他用户的进程。TP2 任务必须一次拿到两张空闲卡，传给服务的卡号保持升序。
 - 设备等待、占位和运行期外来进程检测由 `tests/benchmark/npu_run.sh` 统一负责；调度器只分配不同卡号，不再自己加锁或轮询。
 - 大模型的 TP 由权重和单卡可用容量决定，不按固定机型或固定 TP 写死；找不到能容纳权重的配置时，先记录容量不足，不启动注定失败的任务。
 - 报告和状态输出都从实际设备读取容量与用量，不硬编码单卡总显存。环境快照保留实际卡数、设备 ID、软件版本和缓存路径。
@@ -32,7 +32,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 
 **选卡**
 
-- 不在计划阶段指定卡号，调度器也不选卡；它只按 `MAX_CARDS` 限制并发。runner 把 `CARD_ORDER` 作为候选列表交给 `npu_run.sh`，由它从中挑出真正空闲的卡，挂占位进程，静置复核，任务结束再释放。别的租户占着某张卡时，runner 会等，不会抢。
+- 不在计划阶段指定卡号，调度器也不选卡；它只按 `MAX_CARDS` 限制并发。调度器用 `npu_run.sh` 包住整个 runner，把 `CARD_ORDER` 作为候选列表交给 npu_run；npu_run 挑出真正空闲的卡，挂占位、静置复核，再把 `{devices}` 传给 runner。别的租户占着某张卡时会等，不会抢。
 - 并发任务合计不超过卡预算；TP2 要同时拿到 2 张卡；传给 vLLM 的卡列表升序。不抢占别人的卡，没空闲就等。
 
 **开跑前核对**
@@ -76,8 +76,8 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 | 文件 | 作用 | 说明 |
 |---|---|---|
 | `scripts/jobs.txt` | 任务清单，每行 `名字\|权重路径\|tp\|额外参数` | 跑哪些模型在这里改；`#` 开头的行忽略 |
-| `scripts/common.sh` | 路径和开关 | 全部可用环境变量覆盖：`V`、`BATCH`、`SCRIPTS`、`ROUNDS`（2）、`MAX_CARDS`（4）、`CAPTURE`（1024）、`CARD_ORDER`（可用卡偏好顺序）、`CORRECTNESS_REPEATS`（1）、`DEEPSEEK`（1） |
-| `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、按 `MAX_CARDS` 限制并发、记录状态和日志；选卡、等待和占位交给 runner 里的 `npu_run.sh`；performance 结束后按 `DEEPSEEK` 接 DeepSeek，correctness 不接 | `PHASE=performance BATCH=... MAX_CARDS=4 ROUNDS=3 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
+| `scripts/common.sh` | 路径和开关 | 全部可用环境变量覆盖：`V`、`BATCH`、`SCRIPTS`、`ROUNDS`（2）、`MAX_CARDS`（4）、`DEVICE_SETTLE`（15）、`DEVICE_WAIT`（1800）、`CAPTURE`（1024）、`CARD_ORDER`（可用卡偏好顺序）、`CORRECTNESS_REPEATS`（1）、`DEEPSEEK`（1） |
+| `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、按 `MAX_CARDS` 限制并发、记录状态和日志；每个任务用 `npu_run.sh` 包住 runner，选卡、等待和占位由 npu_run 负责；performance 结束后按 `DEEPSEEK` 接 DeepSeek，correctness 不接 | `PHASE=performance BATCH=... MAX_CARDS=4 ROUNDS=3 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
 | `scripts/deepseek.sh` | DeepSeek 阶段：动态选卡（默认 4 张）、`/dev/shm` 扩到 512G 并恢复、DP4/EP4 + capture 32 + decode-only 跑 1 轮，可选接正确性 | 可调 `DS_CARDS`(4) `DS_CTX`(40960) `DS_CAPTURE`(32) `DS_SEQS`(16) `DS_BATCHED`(2048) `DS_QPS`(4,16,inf) `DS_CORRECTNESS`(0) |
 | `scripts/deepseek_correctness.sh` | 逐 token 正确性：eager 参照 vs inductor 候选 | 需要 benchmark 副本支持 `--vllm-arg/--correctness-arg/--cudagraph-mode/--max-num-seqs`；用 `--ignore-eos` 强制 1024 token |
 | `scripts/patch_dsv41_inductor.py` | 给 torch 打两处 DeepSeek 必需的补丁，`--check/--apply/--revert` | 不打补丁 Inductor track 在 warmup 必崩；只影响编译路径，default track 不受影响 |

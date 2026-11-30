@@ -35,8 +35,6 @@ SHAREGPT=
 TESTS="latency throughput"
 REPEATS=3
 TIMEOUT=21600
-DEVICE_SETTLE=${DEVICE_SETTLE:-15}
-DEVICE_WAIT=${DEVICE_WAIT:-1800}
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -68,7 +66,7 @@ done
 [[ -f $WORKSPACE/env.sh ]] || { echo "Missing workspace environment: $WORKSPACE/env.sh" >&2; exit 2; }
 [[ $TP =~ ^[1-9][0-9]*$ && $REPEATS =~ ^[1-9][0-9]*$ && $TIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid TP, repeats or timeout' >&2; exit 2; }
 IFS=',' read -r -a CARDS <<< "$DEVICES"
-[[ ${#CARDS[@]} -ge $TP ]] || { echo 'Need at least TP candidate devices' >&2; exit 2; }
+[[ ${#CARDS[@]} -eq $TP ]] || { echo 'The number of devices must equal TP' >&2; exit 2; }
 for TEST in $TESTS; do
   [[ $TEST == latency || $TEST == throughput ]] || { echo "Unknown test: $TEST" >&2; exit 2; }
 done
@@ -96,9 +94,7 @@ run_one() {
   if [[ $test == throughput ]]; then
     dataset_args=(--dataset-path "$SHAREGPT")
   fi
-  bash "$SCRIPTS/npu_run.sh" run -n "$TP" -d "$DEVICES" \
-    -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
-    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/offline_performance.py" run --benchmark "$test" --track "$track" \
@@ -113,7 +109,7 @@ run_one() {
 for ((round=1; round<=REPEATS; round++)); do
   for track in default inductor; do
     for test in $TESTS; do
-      echo "OFFLINE_PERFORMANCE_START model=$MODEL round=$round track=$track test=$test candidates=$DEVICES"
+      echo "OFFLINE_PERFORMANCE_START model=$MODEL round=$round track=$track test=$test devices=$DEVICES"
       run_one "$track" "$test" "$round"
     done
   done
