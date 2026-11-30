@@ -5,9 +5,9 @@ echo "== FINISHED (rc)"
 for f in "$BATCH"/status/*.status; do
   [[ -e $f ]] && echo "  $(basename "$f" .status) rc=$(cat "$f")"
 done
-echo "== RUNNING JOBS (assigned cards)"
-for f in "$BATCH"/cards/*; do
-  [[ -e $f ]] && echo "  $(basename "$f") -> $(cat "$f")"
+echo "== RUNNING JOBS (tp)"
+for f in "$BATCH"/running/*; do
+  [[ -e $f ]] && echo "  $(basename "$f") tp=$(cat "$f")"
 done
 echo "== MASTER LOG (last 10, scheduler lines only)"
 grep -E '^[0-9]{4}-' "$BATCH/logs/master.log" 2>/dev/null | tail -n 10

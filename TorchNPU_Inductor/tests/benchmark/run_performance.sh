@@ -128,7 +128,7 @@ done
 CUDAGRAPH_ARGS=()
 [[ -n $CUDAGRAPH_MODE ]] && CUDAGRAPH_ARGS=(--cudagraph-mode "$CUDAGRAPH_MODE")
 IFS=',' read -r -a CARDS <<< "$DEVICES"
-[[ ${#CARDS[@]} -eq $((TP * DP)) ]] || { echo 'The number of devices must equal TP * DP' >&2; exit 2; }
+[[ ${#CARDS[@]} -ge $((TP * DP)) ]] || { echo 'Need at least TP * DP candidate devices' >&2; exit 2; }
 
 SCRIPTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$WORKSPACE/env.sh" || exit 2
@@ -148,26 +148,11 @@ free_port() {
   "$PYTHON" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
 }
 
-wait_for_device_release() {
-  local deadline=$((SECONDS + 300))
-  while (( SECONDS < deadline )); do
-    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" \
-        --ignore-processes >/dev/null 2>&1; then
-      echo "DEVICES_RELEASED $DEVICES"
-      return 0
-    fi
-    sleep 2
-  done
-  echo "Timed out waiting for NPU devices to be released: $DEVICES" >&2
-  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
-}
-
 stop_server() {
   if [[ -n $SERVER_PID ]]; then
     kill -TERM "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
     SERVER_PID=
-    wait_for_device_release
   fi
 }
 trap 'exit 130' INT TERM
@@ -178,7 +163,7 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/performance/$track.repeat$round
-  bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+  bash "$SCRIPTS/npu_run.sh" run -n "$((TP * DP))" -d "$DEVICES" \
     -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
     "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
@@ -263,7 +248,7 @@ compare_loads() {
 
 for ((round=1; round<=REPEATS; round++)); do
   for track in $TRACKS; do
-    echo "PERFORMANCE_START model=$MODEL round=$round track=$track devices=$DEVICES"
+    echo "PERFORMANCE_START model=$MODEL round=$round track=$track candidates=$DEVICES"
     start_server "$track" "$round"
     run_loads "$track" "$round"
     stop_server

@@ -35,7 +35,7 @@ else
   left=$(ps -eo pid=,args= | grep -E "[r]un_performance\.sh|[r]un_correctness\.sh|[n]pu_run\.sh|[h]older\.py|[v]llm\.entrypoints|[E]ngineCore|[s]erver\.py run|[r]untime\.py exec|[v]llm bench serve" | awk '{print $1}' | tr '\n' ' ')
   echo "LEFT: ${left:-none}"
 fi
-rm -rf "$BATCH"/cards/*
+rm -rf "$BATCH"/running/*
 echo "NPU_HBM_USED_TOTAL_MB: $(npu-smi info | grep -oE '[0-9]+ +/ +[0-9]+' | awk -F'/' '{gsub(/ /,"",$1); gsub(/ /,"",$2); printf "%s/%s ", $1, $2}')"
 # The DeepSeek stage enlarges /dev/shm.  Restore the size recorded for this environment;
 # SHM_RESTORE_SIZE can be overridden when the container was not created with the default.

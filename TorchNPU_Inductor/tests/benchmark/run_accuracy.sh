@@ -92,7 +92,7 @@ done
 [[ -d $AISBENCH_HOME && -d $MMLU && -d $GSM8K ]] || { echo 'Invalid AISBench or dataset directory' >&2; exit 2; }
 [[ $TP =~ ^[1-9][0-9]*$ && $NUM_PROMPTS =~ ^[1-9][0-9]*$ && $TIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid TP, prompt count or timeout' >&2; exit 2; }
 IFS=',' read -r -a CARDS <<< "$DEVICES"
-[[ ${#CARDS[@]} -eq $TP ]] || { echo 'The number of devices must equal TP' >&2; exit 2; }
+[[ ${#CARDS[@]} -ge $TP ]] || { echo 'Need at least TP candidate devices' >&2; exit 2; }
 
 SCRIPTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$WORKSPACE/env.sh" || exit 2
@@ -135,7 +135,7 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/accuracy/$track
-  bash "$SCRIPTS/npu_run.sh" run -n "${#CARDS[@]}" -d "$DEVICES" \
+  bash "$SCRIPTS/npu_run.sh" run -n "$TP" -d "$DEVICES" \
     -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
     "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
@@ -149,7 +149,7 @@ start_server() {
 }
 
 for track in eager inductor; do
-  echo "ACCURACY_START model=$MODEL track=$track devices=$DEVICES"
+  echo "ACCURACY_START model=$MODEL track=$track candidates=$DEVICES"
   start_server "$track"
   "$PYTHON" "$SCRIPTS/accuracy.py" run --model "$MODEL" --base-url "$BASE_URL" \
     --label "$track" --out "$ROOT/accuracy/$track" \

@@ -106,7 +106,7 @@ Embedding 正确性使用 `run_correctness.sh --embedding`，仅支持 DP=1；DP
 
 所有脚本都支持 `--help`。常用参数：
 
-- `--devices`：物理卡列表，数量必须等于 `--tp`（性能/正确性脚本为 `TP × DP`）。runner 通过 `npu_run.sh` 等待这些卡空闲、挂占位进程占住，命令退出后释放。
+- `--devices`：候选卡列表，数量至少为 `--tp`（性能/正确性脚本为 `TP × DP`）。`npu_run.sh` 从中挑出所需数量的空闲卡，占住后运行；只跑单卡时直接写一张卡即可。
 - `--cache-root`：复用已有缓存；省略则使用本次结果目录下的新缓存。
 - `--enable-prefix-caching`：开启 prefix cache，默认关闭。
 - `--enable-expert-parallel`、`--quantization`、`--trust-remote-code`、`--kv-cache-dtype`、`--tokenizer-mode`：传递对应的 vLLM 模型运行参数；W8A8C8/W4A8C8 使用 `--kv-cache-dtype int8`，DeepSeek-V4.1 官方 MXFP 权重使用 `--quantization deepseek_v4_fp8 --tokenizer-mode deepseek_v41`。
@@ -115,7 +115,7 @@ Embedding 正确性使用 `run_correctness.sh --embedding`，仅支持 DP=1；DP
 - `--vllm-arg VALUE`：性能脚本专用，可重复，把参数原样透传给 vLLM 服务端，用于脚本没有包装的选项，例如 `--vllm-arg --block-size --vllm-arg 128`。
 - `--dp N`：设置数据并行度，设备数必须等于 `TP × DP`，用于 DeepSeek-V4.1 官方推荐的 DP8/TP1/EP8 等拓扑。
 - `--repeats`：正确性重复生成次数或性能轮数；两个性能脚本默认 3 轮，也允许显式指定 1 轮。
-- 在线性能脚本每次停止服务后，最多等待 300 秒让所用 NPU 的 HBM 回落到阈值以下，再启动下一条路径或下一轮，避免显存尚未回收导致后续服务 OOM。这里只看 HBM，忽略 `npu_run.sh` 留在卡上的占位进程。
+- 在线性能脚本每次停止服务后不单独等待；下一条路径或下一轮由新的 `npu_run.sh` 重新挑卡，如果 HBM 尚未回落就继续等，避免显存未回收导致后续服务 OOM。
 - `--tests LIST`：离线性能脚本专用，可选 `latency,throughput` 中的一个或两个。
 - `--load-format NAME`：离线性能脚本专用，可设置 `dummy`；省略时使用真实模型权重。
 - `--capture-size N`：性能脚本专用。同时给 default 和 Inductor 设置图捕获上限，并展开为尺寸阶梯 `[1,2,4,8,16,24,32]` 加不超过 N 的 2 的幂（N 为 32 或 ≥64 的 2 的幂）。省略时两条路径都保持 vLLM 默认值（32）。比较 Inductor 的净收益时应固定该值，否则捕获窗口不同会混淆结论。
@@ -205,10 +205,10 @@ python accuracy.py rescore \
 四个 runner 在每次启动服务或离线任务前，都会用同目录的 `npu_run.sh` 包住命令：
 
 ```text
-npu_run.sh run -n <卡数> -d <卡列表> -s 15 -w 1800 -t 0 -- runtime.py exec ... -- server.py run ...
+npu_run.sh run -n <卡数> -d <候选卡列表> -s 15 -w 1800 -t 0 -- runtime.py exec ... -- server.py run ...
 ```
 
-它负责四件事：
+`-d` 是候选列表，`-n` 是从中挑几张（性能/正确性为 `TP × DP`，离线/精度为 `TP`）。它负责四件事：
 
 1. 轮询 npu-smi，直到选中的卡满足“无进程、HBM 低于阈值、不在冷却期”；
 2. 在每张卡上挂一个占位进程，npu-smi 进程表立刻显示忙，其他同样用 npu-smi 判断的任务不会再来抢；
