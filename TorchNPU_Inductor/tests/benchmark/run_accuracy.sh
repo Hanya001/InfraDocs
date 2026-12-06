@@ -9,6 +9,8 @@ Usage: bash run_accuracy.sh --model PATH --workspace PATH --results PATH \
 Options:
   --devices IDS   Comma-separated NPU IDs (default: 0)
   --tp N          Tensor parallel size; must match the number of devices (default: 1)
+  --tracks LIST   Space- or comma-separated tracks: eager, default, inductor
+                  (default: "eager inductor"); the first track is the reference
   --cache-root PATH  Existing cache directory containing eager/ and inductor/
   --tasks LIST    Comma-separated AISBench tasks (default: mmlu,gsm8k)
   --num-prompts N Prompts per task (default: 200)
@@ -39,6 +41,7 @@ MMLU=
 GSM8K=
 DEVICES=0
 TP=1
+TRACKS="eager inductor"
 CACHE_ROOT=
 TASKS=mmlu,gsm8k
 NUM_PROMPTS=200
@@ -61,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --gsm8k) GSM8K=$2; shift 2 ;;
     --devices) DEVICES=$2; shift 2 ;;
     --tp) TP=$2; shift 2 ;;
+    --tracks) TRACKS=${2//,/ }; shift 2 ;;
     --cache-root) CACHE_ROOT=$2; shift 2 ;;
     --tasks) TASKS=$2; shift 2 ;;
     --num-prompts) NUM_PROMPTS=$2; shift 2 ;;
@@ -91,6 +95,9 @@ done
 [[ $TP =~ ^[1-9][0-9]*$ && $NUM_PROMPTS =~ ^[1-9][0-9]*$ && $TIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid TP, prompt count or timeout' >&2; exit 2; }
 IFS=',' read -r -a CARDS <<< "$DEVICES"
 [[ ${#CARDS[@]} -eq $TP ]] || { echo 'The number of devices must equal TP' >&2; exit 2; }
+for _track in $TRACKS; do
+  [[ $_track == eager || $_track == default || $_track == inductor ]] || { echo 'Invalid track in --tracks' >&2; exit 2; }
+done
 
 SCRIPTS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$WORKSPACE/env.sh" || exit 2
@@ -143,7 +150,7 @@ start_server() {
   "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"
 }
 
-for track in eager inductor; do
+for track in $TRACKS; do
   echo "ACCURACY_START model=$MODEL track=$track devices=$DEVICES"
   start_server "$track"
   "$PYTHON" "$SCRIPTS/accuracy.py" run --model "$MODEL" --base-url "$BASE_URL" \
@@ -159,10 +166,23 @@ for track in eager inductor; do
   fi
 done
 
-"$PYTHON" "$SCRIPTS/accuracy.py" compare \
-  --reference "$ROOT/accuracy/eager/accuracy_results.json" \
-  --candidate "$ROOT/accuracy/inductor/accuracy_results.json" \
-  --tasks "$TASKS" --out "$ROOT/accuracy/compare.json"
-"$PYTHON" "$SCRIPTS/report.py" "$ROOT/accuracy/compare.json" \
-  "$ROOT/accuracy/inductor_evidence.json" --out "$ROOT/accuracy/SUMMARY.md"
-cat "$ROOT/accuracy/SUMMARY.md"
+reference=${TRACKS%% *}
+if [[ $TRACKS == *' '* ]]; then
+  # A single comparison keeps the historical file names; further ones add the track name.
+  for track in ${TRACKS#* }; do
+    suffix=
+    [[ ${TRACKS#* } == *' '* ]] && suffix=.$track
+    "$PYTHON" "$SCRIPTS/accuracy.py" compare \
+      --reference "$ROOT/accuracy/$reference/accuracy_results.json" \
+      --candidate "$ROOT/accuracy/$track/accuracy_results.json" \
+      --reference-label "$reference" --candidate-label "$track" \
+      --tasks "$TASKS" --out "$ROOT/accuracy/compare$suffix.json"
+    evidence=()
+    [[ -f $ROOT/accuracy/inductor_evidence.json ]] && evidence=("$ROOT/accuracy/inductor_evidence.json")
+    "$PYTHON" "$SCRIPTS/report.py" "$ROOT/accuracy/compare$suffix.json" "${evidence[@]}" \
+      --out "$ROOT/accuracy/SUMMARY$suffix.md"
+    cat "$ROOT/accuracy/SUMMARY$suffix.md"
+  done
+else
+  echo "ACCURACY_SINGLE_TRACK track=$reference; nothing to compare"
+fi
