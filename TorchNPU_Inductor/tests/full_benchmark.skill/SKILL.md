@@ -134,7 +134,7 @@ DS_DEVICES=2,3,6,7 DS_OUT=/path/out bash scripts/deepseek_profile.sh
 ## 已知情况
 
 - 第 1 轮 Inductor 冷编译引擎初始化 61–207 秒，第 2 轮热加载 11–38 秒，日志含 `Directly load the compiled graph` 即复用成功。
-- 批次耗时随模型大小、上下文长度、轮数、卡数和排队情况变化，应先用单个模型计时再估算；ShareGPT QPS1 每 200 条请求本身约需 200 秒，不能把多个模型当成可无限并行。
+- 批次耗时随模型大小、上下文长度、轮数、卡数和排队情况变化，应先用单个模型计时再估算，不能把多个模型当成可无限并行。
 - ShareGPT 负载偶发 1/200 请求断连（`Connection reset by peer`），与代码无关，由 `--load-retries` 处理。
 - DeepSeek-V4.1-Flash-1017 四卡（DP4/EP4、capture 32、decode-only）已能跑通两条 track；DP8/EP8 在已有低版本 CANN 记录中卡在 `MoeDistributeDispatchV3` tiling，较新版本尚未验证，启动前按未验证路径对待。
 - DeepSeek 的 Inductor track 依赖 `scripts/patch_dsv41_inductor.py` 的两处 torch 修改，否则 warmup 阶段必崩。补丁是对容器内 torch 源码的临时修改，重建容器或重装 torch 后要重新 `--apply`。

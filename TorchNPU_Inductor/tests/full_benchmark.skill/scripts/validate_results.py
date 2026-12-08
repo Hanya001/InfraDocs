@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-LOADS = ("sharegpt_qps_1", "sharegpt_qps_4", "sharegpt_qps_16", "sharegpt_qps_inf",
+LOADS = ("sharegpt_qps_4", "sharegpt_qps_16", "sharegpt_qps_inf",
          "random_8192_1024", "random_32768_1024")
 TRACKS = ("default", "inductor")
 SPEEDUPS = ("output_throughput_speedup", "tpot_speedup", "ttft_speedup")

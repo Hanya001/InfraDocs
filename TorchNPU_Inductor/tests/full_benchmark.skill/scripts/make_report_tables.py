@@ -6,7 +6,7 @@ import statistics
 import sys
 from pathlib import Path
 
-LOADS = (("sharegpt_qps_1", "ShareGPT QPS1"), ("sharegpt_qps_4", "ShareGPT QPS4"),
+LOADS = (("sharegpt_qps_4", "ShareGPT QPS4"),
          ("sharegpt_qps_16", "ShareGPT QPS16"), ("sharegpt_qps_inf", "ShareGPT QPSinf"),
          ("random_8192_1024", "随机 8192/1024"), ("random_32768_1024", "随机 32768/1024"))
 SPEEDUPS = (("output_throughput_speedup", "output_throughput", "吞吐加速比"),
