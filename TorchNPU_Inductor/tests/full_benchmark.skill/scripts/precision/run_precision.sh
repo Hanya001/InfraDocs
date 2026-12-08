@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash run_correctness.sh --model PATH --workspace PATH --results PATH [options]
+Usage: bash run_precision.sh --model PATH --workspace PATH --results PATH [options]
 
 Options:
   --devices IDS   Comma-separated NPU IDs (default: 0)
@@ -26,8 +26,9 @@ Options:
   --timeout SEC   Timeout for each engine process (default: 7200)
   --vllm-arg VALUE  Pass VALUE straight through to the vLLM server; repeatable,
                     for model-specific flags such as --engram-config.
-  --correctness-arg VALUE  Pass VALUE straight through to correctness.py;
+  --precision-arg VALUE  Pass VALUE straight through to precision.py;
                     repeatable, for sampling flags such as --ignore-eos.
+                    --correctness-arg is kept as a compatibility alias.
   --cudagraph-mode MODE  Graph-capture mode for the compiled tracks (for example
                     FULL_DECODE_ONLY).  Unset keeps the vLLM preset default.
   --inductor-emulate-precision-casts
@@ -50,7 +51,7 @@ EXTRA_ARGS=()
 REPEATS=2
 TIMEOUT=7200
 VLLM_ARGS=()
-CORRECTNESS_ARGS=()
+PRECISION_ARGS=()
 CUDAGRAPH_MODE=
 INDUCTOR_EMULATE_PRECISION_CASTS=0
 MAX_NUM_SEQS=
@@ -78,7 +79,7 @@ while [[ $# -gt 0 ]]; do
     --repeats) REPEATS=$2; shift 2 ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     --vllm-arg) VLLM_ARGS+=("$2"); shift 2 ;;
-    --correctness-arg) CORRECTNESS_ARGS+=("$2"); shift 2 ;;
+    --precision-arg|--correctness-arg) PRECISION_ARGS+=("$2"); shift 2 ;;
     --cudagraph-mode) CUDAGRAPH_MODE=$2; shift 2 ;;
     --inductor-emulate-precision-casts) INDUCTOR_EMULATE_PRECISION_CASTS=1; shift ;;
     --max-num-seqs) MAX_NUM_SEQS=$2; shift 2 ;;
@@ -107,7 +108,7 @@ SERVER_PID=
 BASE_URL=
 EVIDENCE_ARGS=()
 
-"$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
+"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 free_port() {
   "$PYTHON" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
@@ -116,7 +117,7 @@ free_port() {
 wait_for_device_release() {
   local deadline=$((SECONDS + 300))
   while (( SECONDS < deadline )); do
-    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" \
+    if "$PYTHON" "$SCRIPTS/../common/runtime.py" check-devices --devices "$DEVICES" \
         --ignore-processes >/dev/null 2>&1; then
       echo "DEVICES_RELEASED $DEVICES"
       return 0
@@ -124,7 +125,7 @@ wait_for_device_release() {
     sleep 2
   done
   echo "Timed out waiting for NPU devices to be released: $DEVICES" >&2
-  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
 }
 
 stop_server() {
@@ -143,14 +144,14 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/correctness/$track
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
-    "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
+    "$PYTHON" "$SCRIPTS/../serving_performance/server.py" run --model "$MODEL" --track "$track" \
     --port "$port" --tp "$TP" --dp "$DP" --max-model-len 8192 "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" \
     --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
-  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
+  "$PYTHON" "$SCRIPTS/../serving_performance/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
 }
 
 for track in eager inductor; do
@@ -163,27 +164,27 @@ for track in eager inductor; do
   if [[ $track == inductor && $INDUCTOR_EMULATE_PRECISION_CASTS -eq 1 ]]; then
     SERVER_EXTRA+=(--inductor-emulate-precision-casts)
   fi
-  echo "CORRECTNESS_START model=$MODEL track=$track devices=$DEVICES"
+  echo "PRECISION_START model=$MODEL track=$track devices=$DEVICES"
   if [[ $DP -eq 1 ]]; then
-    "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+    "$PYTHON" "$SCRIPTS/../common/runtime.py" exec --workspace "$WORKSPACE" \
       --cache-dir "$CACHE_ROOT/$track" \
       --out "$ROOT/correctness/$track.runtime.json" --timeout "$TIMEOUT" -- \
-      "$PYTHON" "$SCRIPTS/correctness.py" "$OPERATION" --model "$MODEL" --track "$track" \
-      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" "${CORRECTNESS_ARGS[@]}"
+      "$PYTHON" "$SCRIPTS/precision.py" "$OPERATION" --model "$MODEL" --track "$track" \
+      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" "${PRECISION_ARGS[@]}"
     continue
   fi
   start_server "$track"
-  "$PYTHON" "$SCRIPTS/correctness.py" generate --model "$MODEL" --track "$track" \
+  "$PYTHON" "$SCRIPTS/precision.py" generate --model "$MODEL" --track "$track" \
     --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" \
     --base-url "$BASE_URL" --server-metadata "$ROOT/correctness/$track.server.json" \
-    --request-timeout "$TIMEOUT" "${CORRECTNESS_ARGS[@]}"
+    --request-timeout "$TIMEOUT" "${PRECISION_ARGS[@]}"
   stop_server
 done
 
 if [[ $DP -gt 1 ]]; then
   EVIDENCE_ARGS=(--log "$ROOT/correctness/inductor.server.log")
 fi
-"$PYTHON" "$SCRIPTS/runtime.py" evidence \
+"$PYTHON" "$SCRIPTS/../common/runtime.py" evidence \
   --run-config "$ROOT/correctness/inductor/run_config.json" \
   "${EVIDENCE_ARGS[@]}" \
   --cache-dir "$CACHE_ROOT/inductor" --out "$ROOT/correctness/inductor_evidence.json"
@@ -194,11 +195,11 @@ if [[ $OPERATION == embedding ]]; then
   TYPE=embedding
   FILE=embeddings.json
 fi
-"$PYTHON" "$SCRIPTS/correctness.py" compare --type "$TYPE" \
+"$PYTHON" "$SCRIPTS/precision.py" compare --type "$TYPE" \
   --reference "$ROOT/correctness/eager/$FILE" \
   --candidate "$ROOT/correctness/inductor/$FILE" \
   --reference-label eager --candidate-label inductor \
   --out "$ROOT/correctness/compare.json"
-"$PYTHON" "$SCRIPTS/report.py" "$ROOT/correctness/compare.json" \
+"$PYTHON" "$SCRIPTS/../report/report.py" "$ROOT/correctness/compare.json" \
   "$ROOT/correctness/inductor_evidence.json" --out "$ROOT/correctness/SUMMARY.md"
 cat "$ROOT/correctness/SUMMARY.md"

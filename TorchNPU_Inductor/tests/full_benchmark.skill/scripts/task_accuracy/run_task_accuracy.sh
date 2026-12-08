@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash run_accuracy.sh --model PATH --workspace PATH --results PATH \
+Usage: bash run_task_accuracy.sh --model PATH --workspace PATH --results PATH \
          --aisbench-home PATH --mmlu PATH --gsm8k PATH [options]
 
 Options:
@@ -119,7 +119,7 @@ CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
 SERVER_PID=
 BASE_URL=
 
-"$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
+"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 free_port() {
   "$PYTHON" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
@@ -140,27 +140,27 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/accuracy/$track
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
-    "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
+    "$PYTHON" "$SCRIPTS/../serving_performance/server.py" run --model "$MODEL" --track "$track" \
     --port "$port" --tp "$TP" "$PREFIX_CACHING" "${EXTRA_ARGS[@]}" \
     --metadata "$prefix.server.json" -- --seed 0 > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
-  "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"
+  "$PYTHON" "$SCRIPTS/../serving_performance/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"
 }
 
 for track in $TRACKS; do
-  echo "ACCURACY_START model=$MODEL track=$track devices=$DEVICES"
+  echo "TASK_ACCURACY_START model=$MODEL track=$track devices=$DEVICES"
   start_server "$track"
-  "$PYTHON" "$SCRIPTS/accuracy.py" run --model "$MODEL" --base-url "$BASE_URL" \
+  "$PYTHON" "$SCRIPTS/task_accuracy.py" run --model "$MODEL" --base-url "$BASE_URL" \
     --label "$track" --out "$ROOT/accuracy/$track" \
     --vllm-ascend-source "$WORKSPACE/vllm-ascend" --benchmark-home "$AISBENCH_HOME" \
     --mmlu-dataset "$MMLU" --gsm8k-dataset "$GSM8K" \
     --tasks "$TASKS" --num-prompts "$NUM_PROMPTS" "${FIXED_ARGS[@]}" $ALLOW_RESPONSE_ANOMALIES
   stop_server
   if [[ $track == inductor ]]; then
-    "$PYTHON" "$SCRIPTS/runtime.py" evidence --log "$ROOT/accuracy/inductor.server.log" \
+    "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$ROOT/accuracy/inductor.server.log" \
       --run-config "$ROOT/accuracy/inductor.server.json" \
       --cache-dir "$CACHE_ROOT/inductor" --out "$ROOT/accuracy/inductor_evidence.json"
   fi
@@ -172,17 +172,17 @@ if [[ $TRACKS == *' '* ]]; then
   for track in ${TRACKS#* }; do
     suffix=
     [[ ${TRACKS#* } == *' '* ]] && suffix=.$track
-    "$PYTHON" "$SCRIPTS/accuracy.py" compare \
+    "$PYTHON" "$SCRIPTS/task_accuracy.py" compare \
       --reference "$ROOT/accuracy/$reference/accuracy_results.json" \
       --candidate "$ROOT/accuracy/$track/accuracy_results.json" \
       --reference-label "$reference" --candidate-label "$track" \
       --tasks "$TASKS" --out "$ROOT/accuracy/compare$suffix.json"
     evidence=()
     [[ -f $ROOT/accuracy/inductor_evidence.json ]] && evidence=("$ROOT/accuracy/inductor_evidence.json")
-    "$PYTHON" "$SCRIPTS/report.py" "$ROOT/accuracy/compare$suffix.json" "${evidence[@]}" \
+    "$PYTHON" "$SCRIPTS/../report/report.py" "$ROOT/accuracy/compare$suffix.json" "${evidence[@]}" \
       --out "$ROOT/accuracy/SUMMARY$suffix.md"
     cat "$ROOT/accuracy/SUMMARY$suffix.md"
   done
 else
-  echo "ACCURACY_SINGLE_TRACK track=$reference; nothing to compare"
+  echo "TASK_ACCURACY_SINGLE_TRACK track=$reference; nothing to compare"
 fi

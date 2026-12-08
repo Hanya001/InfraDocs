@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash run_offline_performance.sh --model PATH --workspace PATH --results PATH [options]
+Usage: bash run_engine_performance.sh --model PATH --workspace PATH --results PATH [options]
 
 Options:
   --devices IDS   Comma-separated NPU IDs (default: 0)
@@ -84,7 +84,7 @@ mkdir -p "$ROOT/offline_performance"/{default,inductor,compare}
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
 COMPARISONS=()
 
-"$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
+"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 run_one() {
   local track=$1 test=$2 round=$3
@@ -94,14 +94,14 @@ run_one() {
   if [[ $test == throughput ]]; then
     dataset_args=(--dataset-path "$SHAREGPT")
   fi
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
-    "$PYTHON" "$SCRIPTS/offline_performance.py" run --benchmark "$test" --track "$track" \
+    "$PYTHON" "$SCRIPTS/engine_performance.py" run --benchmark "$test" --track "$track" \
     --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]}" \
     -- "${EXTRA_ARGS[@]}" 2>&1 | tee "$prefix.log"
   if [[ $track == inductor ]]; then
-    "$PYTHON" "$SCRIPTS/runtime.py" evidence --log "$prefix.log" \
+    "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$prefix.log" \
       --cache-dir "$CACHE_ROOT/inductor" --out "$prefix.evidence.json"
   fi
 }
@@ -109,18 +109,18 @@ run_one() {
 for ((round=1; round<=REPEATS; round++)); do
   for track in default inductor; do
     for test in $TESTS; do
-      echo "OFFLINE_PERFORMANCE_START model=$MODEL round=$round track=$track test=$test devices=$DEVICES"
+      echo "ENGINE_PERFORMANCE_START model=$MODEL round=$round track=$track test=$test devices=$DEVICES"
       run_one "$track" "$test" "$round"
     done
   done
   for test in $TESTS; do
     output=$ROOT/offline_performance/compare/$test.repeat$round.json
-    "$PYTHON" "$SCRIPTS/offline_performance.py" compare --benchmark "$test" \
+    "$PYTHON" "$SCRIPTS/engine_performance.py" compare --benchmark "$test" \
       --reference "$ROOT/offline_performance/default/$test.repeat$round.json" \
       --candidate "$ROOT/offline_performance/inductor/$test.repeat$round.json" \
       --out "$output"
     COMPARISONS+=("$output")
   done
 done
-"$PYTHON" "$SCRIPTS/offline_performance.py" summary "${COMPARISONS[@]}" \
+"$PYTHON" "$SCRIPTS/../report/report.py" "${COMPARISONS[@]}" \
   --out "$ROOT/offline_performance/SUMMARY.md"

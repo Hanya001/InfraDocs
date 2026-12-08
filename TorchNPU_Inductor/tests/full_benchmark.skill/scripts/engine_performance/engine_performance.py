@@ -2,7 +2,6 @@ import argparse
 import json
 import shlex
 import shutil
-import statistics
 import subprocess
 import time
 from pathlib import Path
@@ -100,32 +99,6 @@ def compare(args, parser):
     print("COMPARE " + json.dumps(report, ensure_ascii=False), flush=True)
 
 
-def summary(args, parser):
-    groups = {}
-    for path in args.inputs:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("comparison_type") != "offline_performance":
-            raise ValueError(f"not an offline performance comparison: {path}")
-        for name, values in data["metrics"].items():
-            groups.setdefault((data["benchmark"], name), []).append(values)
-    units = {"avg_latency": "s", "p99_latency": "s",
-             "requests_per_second": "requests/s", "tokens_per_second": "tokens/s"}
-    lines = ["# 离线性能测试汇总", "", "加速比大于 1 表示 Inductor 更快。", "",
-             "| 测试 | 指标 | 轮数 | Default 中位数 | Inductor 中位数 | 加速比中位数 | 加速比最小值 | 加速比最大值 |",
-             "|---|---|---:|---:|---:|---:|---:|---:|"]
-    for (benchmark, name), rows in sorted(groups.items()):
-        references = statistics.median(row["reference"] for row in rows)
-        candidates = statistics.median(row["candidate"] for row in rows)
-        speedups = [row["speedup"] for row in rows]
-        lines.append(f"| {benchmark} | {name} ({units[name]}) | {len(rows)} "
-                     f"| {references:.6g} | {candidates:.6g} | {statistics.median(speedups):.3f} "
-                     f"| {min(speedups):.3f} | {max(speedups):.3f} |")
-    output = "\n".join(lines) + "\n"
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(output, encoding="utf-8")
-    print(output, end="")
-
-
 def main():
     parser = argparse.ArgumentParser(description="Run and compare offline vLLM latency and throughput benchmarks.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -155,10 +128,6 @@ def main():
     compare_parser.add_argument("--reference-label", default="default")
     compare_parser.add_argument("--candidate-label", default="inductor")
     compare_parser.set_defaults(handler=compare)
-    summary_parser = subparsers.add_parser("summary", help="Summarize repeated offline comparisons.")
-    summary_parser.add_argument("inputs", type=Path, nargs="+")
-    summary_parser.add_argument("--out", type=Path, required=True)
-    summary_parser.set_defaults(handler=summary)
     args = parser.parse_args()
     args.handler(args, parser)
 

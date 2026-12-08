@@ -1,4 +1,4 @@
-# name|model path|tp|extra run_performance.sh args
+# name|model path|tp|extra run_serving_performance.sh args
 # Default list: the 14 TP1 models with performance history (GLM excluded), then the TP2 job.
 Qwen3.6-35B-A3B-W8A8|/mnt/weight/Qwen3.6-35B-A3B-w8a8|1|
 Qwen3.6-35B-A3B|/mnt/weight/Qwen3.6-35B-A3B|1|

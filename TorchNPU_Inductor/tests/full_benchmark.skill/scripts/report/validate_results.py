@@ -24,7 +24,7 @@ OFFLINE_METRICS = {"latency": ("avg_latency", "p99_latency"),
                    "throughput": ("requests_per_second", "tokens_per_second")}
 TRACKS = ("default", "inductor")
 SPEEDUPS = ("output_throughput_speedup", "tpot_speedup", "ttft_speedup")
-PHASES = ("performance", "offline_performance", "correctness")
+PHASES = ("serving_performance", "engine_performance", "precision", "task_accuracy")
 
 
 def load(path):
@@ -60,6 +60,23 @@ def read_statuses(batch, phase):
             duplicates.append(name)
         else:
             statuses[name] = path.read_text(encoding="utf-8").strip()
+    return statuses, duplicates
+
+
+def read_compatible_statuses(batch, phase):
+    aliases = {"performance": ("serving_performance", "performance"),
+               "offline_performance": ("engine_performance", "offline_performance"),
+               "correctness": ("precision", "correctness")}
+    statuses = {}
+    duplicates = []
+    for alias in aliases.get(phase, (phase,)):
+        current, current_duplicates = read_statuses(batch, alias)
+        duplicates.extend(current_duplicates)
+        for name, rc in current.items():
+            if name in statuses:
+                duplicates.append(name)
+            else:
+                statuses[name] = rc
     return statuses, duplicates
 
 
@@ -306,10 +323,12 @@ def validate_offline_performance(batch, name, rounds, errors, warnings):
     return result
 
 
-def validate_correctness(root, name, prompts, errors, warnings):
+def validate_precision(root, name, prompts, errors, warnings):
     compare_path = root / "compare.json"
     evidence_path = root / "inductor_evidence.json"
     result = {"status": "ok", "n_prompts": None, "token_identical": None,
+              "pr_3token_position_limit": None, "pr_3token_passed_prompts": None,
+              "pr_3token_within_tolerance": None,
               "logprob_within_tolerance": None, "evidence": False}
     if not require_file(compare_path, errors):
         result["status"] = "incomplete"
@@ -322,6 +341,9 @@ def validate_correctness(root, name, prompts, errors, warnings):
         return result
     result["n_prompts"] = compare.get("n_prompts")
     result["token_identical"] = compare.get("token_identical")
+    result["pr_3token_position_limit"] = compare.get("pr_3token_position_limit")
+    result["pr_3token_passed_prompts"] = compare.get("pr_3token_passed_prompts")
+    result["pr_3token_within_tolerance"] = compare.get("pr_3token_within_tolerance")
     result["logprob_within_tolerance"] = compare.get("logprob_within_tolerance")
     if result["n_prompts"] != prompts:
         errors.append(f"{compare_path}: n_prompts={result['n_prompts']}, expected {prompts}")
@@ -333,7 +355,70 @@ def validate_correctness(root, name, prompts, errors, warnings):
         errors.append(f"{compare_path}: logprob_by_prompt does not contain {prompts} prompts")
     if not isinstance(compare.get("logprob_within_tolerance"), bool):
         errors.append(f"{compare_path}: logprob_within_tolerance is not boolean")
+    if result["pr_3token_position_limit"] is None:
+        warnings.append(f"{compare_path}: PR 3-token fields are not recorded")
+    else:
+        if result["pr_3token_position_limit"] != 3:
+            errors.append(f"{compare_path}: pr_3token_position_limit is not 3")
+        passed = result["pr_3token_passed_prompts"]
+        if not isinstance(passed, int) or not 0 <= passed <= prompts:
+            errors.append(f"{compare_path}: invalid pr_3token_passed_prompts={passed}")
+        if not isinstance(result["pr_3token_within_tolerance"], bool):
+            errors.append(f"{compare_path}: pr_3token_within_tolerance is not boolean")
+        calculated = sum(item.get("pr_3token_failure") is None
+                         for item in compare.get("logprob_by_prompt") or [])
+        if passed != calculated:
+            errors.append(f"{compare_path}: PR 3-token passed count {passed} != {calculated}")
+        if isinstance(result["pr_3token_within_tolerance"], bool) \
+                and result["pr_3token_within_tolerance"] != (passed == prompts):
+            errors.append(f"{compare_path}: inconsistent PR 3-token tolerance result")
     result["evidence"] = evidence_ok(evidence_path, errors)
+    if errors:
+        result["status"] = "incomplete"
+    return result
+
+
+def validate_task_accuracy(root, errors, warnings):
+    result = {"status": "ok", "task_count": 0, "evidence": False}
+    compare_path = root / "compare.json"
+    if not require_file(compare_path, errors):
+        result["status"] = "incomplete"
+        return result
+    require_file(root / "SUMMARY.md", errors)
+    try:
+        compare = load(compare_path)
+        if compare.get("comparison_type") != "task_accuracy" or not compare.get("tasks"):
+            raise ValueError("missing task_accuracy tasks")
+        task_names = set(compare["tasks"])
+        for task_name, values in compare["tasks"].items():
+            for key in ("reference_score", "candidate_score", "difference_percentage_points"):
+                if not isinstance(values.get(key), (int, float)):
+                    raise ValueError(f"{task_name}.{key} is not numeric")
+        raw = {}
+        for track in ("eager", "inductor"):
+            path = root / track / "accuracy_results.json"
+            if not require_file(path, errors):
+                continue
+            raw[track] = load(path)
+            for task_name in task_names:
+                entry = raw[track].get(task_name)
+                if not isinstance(entry, dict) or not isinstance(entry.get("num_prompts"), int):
+                    errors.append(f"{path}: missing task entry {task_name}")
+                    continue
+                if entry.get("response_anomalies"):
+                    warnings.append(f"{path}: response anomalies recorded for {task_name}")
+        if len(raw) == 2:
+            for task_name in task_names:
+                reference = raw["eager"][task_name]
+                candidate = raw["inductor"][task_name]
+                if reference.get("num_prompts") != candidate.get("num_prompts"):
+                    errors.append(f"{root}: prompt count differs for {task_name}")
+                if reference.get("selection_sha256") != candidate.get("selection_sha256"):
+                    errors.append(f"{root}: selected samples differ for {task_name}")
+        result["task_count"] = len(task_names)
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        errors.append(f"{compare_path}: incomplete task accuracy comparison: {exc}")
+    result["evidence"] = evidence_ok(root / "inductor_evidence.json", errors)
     if errors:
         result["status"] = "incomplete"
     return result
@@ -368,11 +453,15 @@ def main():
                         help="fixed prompts expected per correctness task (default: 8)")
     parser.add_argument("--acc", action="append", default=[],
                         help="correctness directory NAME=DIR; repeatable")
-    parser.add_argument("--phase", choices=("auto", "performance", "offline_performance",
-                                            "correctness", "both"), default="auto")
+    parser.add_argument("--phase", choices=("auto", "performance", "serving_performance",
+                                            "offline_performance", "engine_performance",
+                                            "correctness", "precision", "accuracy", "task_accuracy", "both"),
+                        default="auto")
     parser.add_argument("--json", type=Path, help="write machine-readable validation JSON")
     parser.add_argument("--quiet", action="store_true", help="only print the status lines")
     args = parser.parse_args()
+    args.phase = {"serving_performance": "performance", "engine_performance": "offline_performance",
+                  "precision": "correctness", "accuracy": "task_accuracy"}.get(args.phase, args.phase)
 
     if args.rounds < 1:
         raise SystemExit("--rounds must be positive")
@@ -389,13 +478,16 @@ def main():
     perf_requested = args.phase in ("auto", "performance", "both")
     offline_requested = args.phase in ("auto", "offline_performance")
     corr_requested = args.phase in ("auto", "correctness", "both")
-    perf_statuses, perf_duplicates = read_statuses(args.batch, "performance") \
+    task_accuracy_requested = args.phase in ("auto", "task_accuracy")
+    perf_statuses, perf_duplicates = read_compatible_statuses(args.batch, "performance") \
         if perf_requested else ({}, [])
-    offline_statuses, offline_duplicates = read_statuses(args.batch, "offline_performance") \
+    offline_statuses, offline_duplicates = read_compatible_statuses(args.batch, "offline_performance") \
         if offline_requested else ({}, [])
-    corr_statuses, corr_duplicates = read_statuses(args.batch, "correctness") \
+    corr_statuses, corr_duplicates = read_compatible_statuses(args.batch, "correctness") \
         if corr_requested else ({}, [])
-    duplicates = perf_duplicates + offline_duplicates + corr_duplicates
+    task_accuracy_statuses, task_accuracy_duplicates = read_statuses(args.batch, "task_accuracy") \
+        if task_accuracy_requested else ({}, [])
+    duplicates = perf_duplicates + offline_duplicates + corr_duplicates + task_accuracy_duplicates
     if duplicates:
         errors.append(f"duplicate status names: {sorted(set(duplicates))}")
     # --jobs may narrow a batch to a subset for a re-run; statuses outside that
@@ -403,9 +495,11 @@ def main():
     perf_statuses = {k: v for k, v in perf_statuses.items() if k in names}
     offline_statuses = {k: v for k, v in offline_statuses.items() if k in names}
     corr_statuses = {k: v for k, v in corr_statuses.items() if k in names}
+    task_accuracy_statuses = {k: v for k, v in task_accuracy_statuses.items() if k in names}
     for phase, statuses in (("performance", perf_statuses),
                             ("offline_performance", offline_statuses),
-                            ("correctness", corr_statuses)):
+                            ("correctness", corr_statuses),
+                            ("task_accuracy", task_accuracy_statuses)):
         missing = set(names) - set(statuses)
         if statuses and missing:
             errors.append(f"{phase}: missing status for {sorted(missing)}")
@@ -413,12 +507,16 @@ def main():
     execute_perf = perf_requested and (bool(perf_statuses) or args.phase in ("performance", "both"))
     execute_offline = offline_requested and (bool(offline_statuses) or args.phase == "offline_performance")
     execute_corr = corr_requested
+    execute_task_accuracy = task_accuracy_requested and (
+        bool(task_accuracy_statuses) or args.phase == "task_accuracy")
     if args.phase == "performance" and not perf_statuses:
         errors.append("performance: no performance status files")
     if args.phase == "offline_performance" and not offline_statuses:
         errors.append("offline_performance: no offline performance status files")
     if args.phase == "correctness" and not corr_statuses and not args.acc:
         errors.append("correctness: no correctness status files or --acc directories")
+    if args.phase == "task_accuracy" and not task_accuracy_statuses:
+        errors.append("task_accuracy: no task accuracy status files")
 
     performance = None
     if execute_perf:
@@ -493,7 +591,7 @@ def main():
         if unknown:
             errors.append(f"correctness: --acc names outside jobs list: {sorted(unknown)}")
         correctness = {"tasks_total": len(paths), "tasks_valid": 0, "tasks_failed": [],
-                       "token_full": 0, "logprob_pass": 0, "evidence": 0,
+                       "token_full": 0, "pr_3token_pass": 0, "logprob_pass": 0, "evidence": 0,
                        "results": [], "errors": [], "warnings": []}
         for name in names:
             root = paths.get(name)
@@ -504,8 +602,8 @@ def main():
                                                         "reason": "missing compare.json"})
                 continue
             local_errors = []
-            result = validate_correctness(root, name, args.prompts, local_errors,
-                                          correctness["warnings"])
+            result = validate_precision(root, name, args.prompts, local_errors,
+                                        correctness["warnings"])
             errors.extend(local_errors)
             correctness["errors"].extend(local_errors)
             if result["status"] == "ok":
@@ -513,6 +611,8 @@ def main():
                 correctness["evidence"] += result["evidence"]
                 if result["token_identical"] == result["n_prompts"]:
                     correctness["token_full"] += 1
+                if result["pr_3token_within_tolerance"]:
+                    correctness["pr_3token_pass"] += 1
                 if result["logprob_within_tolerance"]:
                     correctness["logprob_pass"] += 1
             else:
@@ -520,8 +620,33 @@ def main():
                                                     "reason": "incomplete compare"})
             correctness["results"].append({"name": name, "runner_rc": rc, **result})
 
-    if performance is None and offline_performance is None and correctness is None:
-        errors.append("no performance, offline performance or correctness results found")
+    task_accuracy = None
+    if execute_task_accuracy:
+        task_accuracy = {"tasks_total": len(task_accuracy_statuses), "tasks_valid": 0,
+                         "tasks_failed": [], "task_count": 0, "evidence": 0,
+                         "results": [], "errors": [], "warnings": []}
+        for name, rc in sorted(task_accuracy_statuses.items()):
+            root = args.batch / name / "acc" / "accuracy"
+            if rc != "0":
+                task_accuracy["tasks_failed"].append({
+                    "name": name, "rc": rc,
+                    "has_log": (args.batch / "logs" / f"task_accuracy_{name}.log").is_file()})
+                continue
+            local_errors = []
+            result = validate_task_accuracy(root, local_errors, task_accuracy["warnings"])
+            errors.extend(local_errors)
+            task_accuracy["errors"].extend(local_errors)
+            if result["status"] == "ok":
+                task_accuracy["tasks_valid"] += 1
+                task_accuracy["task_count"] += result["task_count"]
+                task_accuracy["evidence"] += result["evidence"]
+            else:
+                task_accuracy["tasks_failed"].append({"name": name, "rc": rc,
+                                                      "reason": "incomplete comparison"})
+            task_accuracy["results"].append({"name": name, "runner_rc": rc, **result})
+
+    if performance is None and offline_performance is None and correctness is None and task_accuracy is None:
+        errors.append("no performance, offline performance, precision or task accuracy results found")
 
     failed_tasks = []
     if performance:
@@ -533,6 +658,9 @@ def main():
     if correctness:
         failed_tasks.extend({"phase": "correctness", **item}
                             for item in correctness["tasks_failed"])
+    if task_accuracy:
+        failed_tasks.extend({"phase": "task_accuracy", **item}
+                            for item in task_accuracy["tasks_failed"])
 
     if errors:
         overall = "FAIL"
@@ -547,7 +675,8 @@ def main():
     payload = {"batch": str(args.batch), "jobs": str(jobs_path), "rounds": args.rounds,
                "capture": args.capture, "overall": overall,
                "performance": performance, "offline_performance": offline_performance,
-               "correctness": correctness, "failed_tasks": failed_tasks,
+               "correctness": correctness, "task_accuracy": task_accuracy,
+               "failed_tasks": failed_tasks,
                "errors": errors, "warnings": warnings}
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
@@ -572,11 +701,17 @@ def main():
               f"latency_iterations={offline_performance['latency_iterations']} "
               f"raw_results={offline_performance['raw_results']}")
     if correctness:
-        print(f"CORRECTNESS valid={correctness['tasks_valid']}/{correctness['tasks_total']} "
+        print(f"PRECISION valid={correctness['tasks_valid']}/{correctness['tasks_total']} "
               f"failed={len(correctness['tasks_failed'])} "
               f"token_full={correctness['token_full']} "
+              f"pr_3token_pass={correctness['pr_3token_pass']} "
               f"logprob_pass={correctness['logprob_pass']} "
               f"evidence={correctness['evidence']}/{correctness['tasks_valid']}")
+    if task_accuracy:
+        print(f"TASK_ACCURACY valid={task_accuracy['tasks_valid']}/{task_accuracy['tasks_total']} "
+              f"failed={len(task_accuracy['tasks_failed'])} "
+              f"tasks={task_accuracy['task_count']} "
+              f"evidence={task_accuracy['evidence']}/{task_accuracy['tasks_valid']}")
     if not args.quiet:
         for item in failed_tasks:
             print(f"TASK_FAILED phase={item['phase']} name={item['name']} "

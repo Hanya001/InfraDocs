@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash run_performance.sh --model PATH --workspace PATH --results PATH --sharegpt PATH [options]
+Usage: bash run_serving_performance.sh --model PATH --workspace PATH --results PATH --sharegpt PATH [options]
 
 Options:
   --devices IDS   Comma-separated NPU IDs (default: 0)
@@ -146,7 +146,7 @@ SERVER_PID=
 BASE_URL=
 COMPARISONS=()
 
-"$PYTHON" "$SCRIPTS/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
+"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
 free_port() {
   "$PYTHON" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
@@ -155,7 +155,7 @@ free_port() {
 wait_for_device_release() {
   local deadline=$((SECONDS + 300))
   while (( SECONDS < deadline )); do
-    if "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" \
+    if "$PYTHON" "$SCRIPTS/../common/runtime.py" check-devices --devices "$DEVICES" \
         --ignore-processes >/dev/null 2>&1; then
       echo "DEVICES_RELEASED $DEVICES"
       return 0
@@ -163,7 +163,7 @@ wait_for_device_release() {
     sleep 2
   done
   echo "Timed out waiting for NPU devices to be released: $DEVICES" >&2
-  "$PYTHON" "$SCRIPTS/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" check-devices --devices "$DEVICES" --ignore-processes
 }
 
 stop_server() {
@@ -186,7 +186,7 @@ start_server() {
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/performance/$track.repeat$round
-  "$PYTHON" "$SCRIPTS/runtime.py" exec --workspace "$WORKSPACE" \
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
@@ -208,7 +208,7 @@ run_load() {
       mv "$out" "${out%.json}.failed_attempt${attempt}.json"
     fi
     rc=0
-    "$PYTHON" "$SCRIPTS/performance.py" run --model "$MODEL" --base-url "$BASE_URL" --out "$out" "$@" || rc=$?
+    "$PYTHON" "$SCRIPTS/serving_performance.py" run --model "$MODEL" --base-url "$BASE_URL" --out "$out" "$@" || rc=$?
     if [[ $rc == 0 ]]; then
       (( attempt > 0 )) && echo "LOAD_RETRIED out=$out attempts=$((attempt + 1))"
       return 0
@@ -245,7 +245,7 @@ compare_loads() {
       echo "COMPARE_SKIPPED load=sharegpt_qps_${qps} round=$round reason=single_track"
       continue
     fi
-    "$PYTHON" "$SCRIPTS/performance.py" compare \
+    "$PYTHON" "$SCRIPTS/serving_performance.py" compare \
       --reference "$ROOT/performance/default/sharegpt_qps_${qps}_repeat${round}.json" \
       --candidate "$ROOT/performance/inductor/sharegpt_qps_${qps}_repeat${round}.json" \
       --out "$output"
@@ -258,7 +258,7 @@ compare_loads() {
       echo "COMPARE_SKIPPED load=random_${input_len}_1024 round=$round reason=single_track"
       continue
     fi
-    "$PYTHON" "$SCRIPTS/performance.py" compare \
+    "$PYTHON" "$SCRIPTS/serving_performance.py" compare \
       --reference "$ROOT/performance/default/random_${input_len}_1024_repeat${round}.json" \
       --candidate "$ROOT/performance/inductor/random_${input_len}_1024_repeat${round}.json" \
       --out "$output"
@@ -268,13 +268,13 @@ compare_loads() {
 
 for ((round=1; round<=REPEATS; round++)); do
   for track in $TRACKS; do
-    echo "PERFORMANCE_START model=$MODEL round=$round track=$track devices=$DEVICES"
+    echo "SERVING_PERFORMANCE_START model=$MODEL round=$round track=$track devices=$DEVICES"
     start_server "$track" "$round"
     run_loads "$track" "$round"
     stop_server
     if [[ $track == inductor ]]; then
       evidence=$ROOT/performance/inductor.repeat$round.evidence.json
-      "$PYTHON" "$SCRIPTS/runtime.py" evidence \
+      "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence \
         --run-config "$ROOT/performance/inductor.repeat$round.server.json" \
         --log "$ROOT/performance/inductor.repeat$round.server.log" \
         --cache-dir "$CACHE_ROOT/inductor" --out "$evidence"
@@ -284,7 +284,7 @@ for ((round=1; round<=REPEATS; round++)); do
   compare_loads "$round"
 done
 if (( ${#COMPARISONS[@]} )); then
-  "$PYTHON" "$SCRIPTS/report.py" "${COMPARISONS[@]}" --out "$ROOT/performance/SUMMARY.md"
+  "$PYTHON" "$SCRIPTS/../report/report.py" "${COMPARISONS[@]}" --out "$ROOT/performance/SUMMARY.md"
   cat "$ROOT/performance/SUMMARY.md"
 else
   echo "SUMMARY_SKIPPED no comparisons (single-track run)"
