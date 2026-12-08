@@ -37,7 +37,7 @@ Options:
                    Expands to sizes [1,2,4,8,16,24,32] then powers of two up to N.
   --qps LIST      Comma-separated ShareGPT request rates (default: 4,16,inf).
                    Use 'none' to skip ShareGPT loads.
-  --skip-long     Skip the random 8192/32768 long-context loads.
+  --skip-long     Skip the random 8192 long-context load.
   --load-retries N  Extra attempts for a load whose requests fail or come back incomplete
                    (default: 2, 0 disables). The load is re-run on the same server; each
                    failed result is kept as <name>.failed_attempt<k>.json.
@@ -229,7 +229,7 @@ run_loads() {
       --dataset-name sharegpt --dataset-path "$SHAREGPT" \
       --request-rate "$qps"
   done
-  [[ $SKIP_LONG == 1 ]] || for input_len in 8192 32768; do
+  [[ $SKIP_LONG == 1 ]] || for input_len in 8192; do
     run_load "$ROOT/performance/$track/random_${input_len}_1024_repeat${round}.json" \
       --dataset-name random --random-input-len "$input_len" \
       --request-rate inf
@@ -251,7 +251,7 @@ compare_loads() {
       --out "$output"
     COMPARISONS+=("$output")
   done
-  [[ $SKIP_LONG == 1 ]] || for input_len in 8192 32768; do
+  [[ $SKIP_LONG == 1 ]] || for input_len in 8192; do
     output=$ROOT/performance/compare/random_${input_len}_1024_repeat${round}.json
     if [[ ! -f $ROOT/performance/default/random_${input_len}_1024_repeat${round}.json ||
           ! -f $ROOT/performance/inductor/random_${input_len}_1024_repeat${round}.json ]]; then

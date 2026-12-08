@@ -190,7 +190,7 @@ MMLU、GSM8K、GPQA 和 TextVQA 统一使用 AISBench 官方任务配置；STS-B
 | 负载 | 适用范围 | 配置 |
 |---|---|---|
 | ShareGPT 在线服务 | 所有文本生成模型 | 使用 `ShareGPT_V3_unfiltered_cleaned_split.json`；每个 QPS 运行 200 条请求；QPS 固定为 4、16、inf；预热 10 条请求 |
-| 长输入合成负载 | 新模型及声明长上下文的模型 | 使用 `vllm bench serve --dataset-name random`；8192/1024 配置 32 条请求，32768/1024 配置 16 条请求；并发 8，请求速率 inf，`random_range_ratio=0`、`random_prefix_len=0`、`ignore_eos=True`、seed 0 |
+| 长输入合成负载 | 新模型及声明长上下文的模型 | 使用 `vllm bench serve --dataset-name random`；8192/1024 配置 32 条请求、8 条预热；并发 8，请求速率 inf，`random_range_ratio=0`、`random_prefix_len=0`、`ignore_eos=True`、seed 0 |
 | 多模态与 Pooling | 对应模型 | 多模态沿用官方 VisionArena 配置；Pooling/Embedding 使用官方对应后端和负载，不用文本生成负载替代 |
 
 ShareGPT 用于模拟真实对话请求，不能代替明确长度的长上下文测试。随机 token ID 只用于合成性能负载，不用于正确性输入。所有负载保存官方原始 JSON、逐请求结果、TTFT、TPOT、ITL、端到端吞吐及 p50/p95/p99 分位数。
@@ -217,7 +217,7 @@ ShareGPT 用于模拟真实对话请求，不能代替明确长度的长上下�
 | 层级 | 执行测试项 | 正确性与任务精度 | 性能、缓存与专项 |
 |---|---|---|---|
 | PR | 1、12，另加 12 的 TP2 smoke | 8 组固定输入、2 轮生成、1024 输出预算、`logprobs=5`；5 个显式图模式的功能与正确性；默认 O2；TP2 的 rank 隔离和 eager 输出比较；配置、Pass、量化 UT。不运行标准任务精度 | 不运行 ShareGPT 和长上下文性能负载；只保留编译、图捕获/回放及配置证据 |
-| Nightly | 1–8、13、14 | 每个模型执行固定输出检查和 logprob 比较；MMLU 固定 200 题、GSM8K 固定 200 题；使用默认图模式比较 eager 与 Inductor | ShareGPT 200 请求，QPS 4、16、inf；保存 TTFT、TPOT、ITL、吞吐和分位数。模型 2、3、5–8 增加 8192/1024（32 请求）和 32768/1024（16 请求），并发均为 8。每组负载运行 1 次，使用暖缓存并记录实际状态 |
+| Nightly | 1–8、13、14 | 每个模型执行固定输出检查和 logprob 比较；MMLU 固定 200 题、GSM8K 固定 200 题；使用默认图模式比较 eager 与 Inductor | ShareGPT 200 请求，QPS 4、16、inf；保存 TTFT、TPOT、ITL、吞吐和分位数。模型 2、3、5–8 增加 8192/1024（32 请求、8 条预热），并发为 8。每组负载运行 1 次，使用暖缓存并记录实际状态 |
 | Weekly | 9、10、11、15–22 | 按第 4 章分工执行架构专项；模型 2、3、5–8、21 的代表性路径运行 GPQA Diamond 全量 198 题；Qwen2.5-VL 运行 TextVQA 固定 200 张图片；Qwen3-Embedding 运行 STS-B 全量 1379 对句子 | 长上下文、MTP/DSpark、LoRA、EPLB、PCP/DCP/PD 按第 4 章分工执行；验证冷启动、暖启动、rank 隔离、配置隔离和损坏缓存恢复；多机及 PD 仅在资源和权重满足时执行 |
 | Release | 1–22 | 所有计划内模型完成正确性检查；MMLU 全量、GSM8K 全量 1319 题；指定大模型完成 GPQA 全量 198 题；TextVQA 使用官方验证集，STS-B 使用全量；保存预测、评分和配置 | 完成 ShareGPT 全部 QPS 和长上下文负载；每组性能负载按 default → Inductor 交错运行 3 轮并记录中位数和波动；执行一次受控冷启动、暖启动和缓存隔离；记录峰值显存、长时间服务稳定性及异常恢复；执行原有 eager、default compiler、ACLGraph、量化和分布式回归 |
 

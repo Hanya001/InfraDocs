@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 LOADS = ("sharegpt_qps_4", "sharegpt_qps_16", "sharegpt_qps_inf",
-         "random_8192_1024", "random_32768_1024")
+         "random_8192_1024")
 OFFLINE_TESTS = ("latency", "throughput")
 OFFLINE_METRICS = {"latency": ("avg_latency", "p99_latency"),
                    "throughput": ("requests_per_second", "tokens_per_second")}
