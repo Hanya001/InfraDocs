@@ -6,7 +6,7 @@
 # track completed; the next attempt only starts when the default track itself failed to run.
 set -uo pipefail
 ORCH=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-source "$ORCH/common.sh"
+source "$ORCH/../common/common.sh"
 if [[ -n ${DRY_RUN:-} ]]; then log "DRY_RUN deepseek stage skipped"; exit 0; fi
 mkdir -p "$BATCH/logs" "$BATCH/status"
 
@@ -20,7 +20,7 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 log "DEEPSEEK_STAGE_START"
 idle=0
 for _ in $(seq 1 30); do
-  if python "$SCRIPTS/runtime.py" check-devices --devices "$DS_DEVICES" >/dev/null 2>&1; then idle=1; break; fi
+  if python "$SCRIPTS/common/runtime.py" check-devices --devices "$DS_DEVICES" >/dev/null 2>&1; then idle=1; break; fi
   sleep 20
 done
 if (( ! idle )); then
@@ -50,7 +50,7 @@ run_attempt() {
   local -a kv_args=()
   [[ -n $kv ]] && kv_args=(--kv-cache-dtype "$kv")
   log "DEEPSEEK_ATTEMPT_START name=$name kv=${kv:-bf16} extra=$*"
-  bash "$SCRIPTS/run_performance.sh" --model "$DS_MODEL" --workspace "$WS" \
+  bash "$SCRIPTS/serving_performance/run_serving_performance.sh" --model "$DS_MODEL" --workspace "$WS" \
     --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" \
     --devices "$DS_DEVICES" --tp 1 --dp 8 --enable-expert-parallel \
     --quantization deepseek_v4_fp8 --tokenizer-mode deepseek_v41 --trust-remote-code \
