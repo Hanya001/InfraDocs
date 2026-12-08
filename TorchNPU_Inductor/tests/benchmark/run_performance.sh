@@ -10,7 +10,8 @@ Options:
   --tp N          Tensor parallel size per DP rank (default: 1)
   --dp N          Data parallel size; devices must equal TP * DP (default: 1)
   --cache-root PATH  Existing cache directory containing default/ and inductor/
-  --enable-prefix-caching  Enable prefix caching instead of disabling it
+  --enable-prefix-caching  Enable prefix caching explicitly
+                   (default: leave vLLM/vllm-ascend's choice).
   --enable-expert-parallel  Enable expert parallel
   --quantization NAME  Override quantization method
   --trust-remote-code  Allow checkpoint-provided model code
@@ -53,7 +54,7 @@ DEVICES=0
 TP=1
 DP=1
 CACHE_ROOT=
-PREFIX_CACHING=--no-enable-prefix-caching
+PREFIX_CACHING=()
 EXTRA_ARGS=()
 VLLM_ARGS=()
 MAX_NUM_SEQS=(--max-num-seqs 128)
@@ -77,7 +78,7 @@ while [[ $# -gt 0 ]]; do
     --tp) TP=$2; shift 2 ;;
     --dp) DP=$2; shift 2 ;;
     --cache-root) CACHE_ROOT=$2; shift 2 ;;
-    --enable-prefix-caching) PREFIX_CACHING=--enable-prefix-caching; shift ;;
+    --enable-prefix-caching) PREFIX_CACHING=(--enable-prefix-caching); shift ;;
     --enable-expert-parallel) EXTRA_ARGS+=(--enable-expert-parallel); shift ;;
     --quantization) EXTRA_ARGS+=(--quantization "$2"); shift 2 ;;
     --trust-remote-code) EXTRA_ARGS+=(--trust-remote-code); shift ;;

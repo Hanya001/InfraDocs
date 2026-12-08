@@ -22,10 +22,10 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 1. 跑哪些模型？（`scripts/jobs.txt` 里未注释的行：14 个 TP1 模型 + Qwen3.8-27B-W8A8 的 TP2；GLM 不跑；Qwen3.5-35B-A3B-w8a8-mtp 默认不跑，要跑就用 TP1）
 2. 每个模型几轮？（2）3 轮约多 50% 时间。
 3. 同时最多用几张卡？（4；占满全部可用卡需要用户明确同意）
-4. 图捕获上限？（1024）
+4. 图捕获上限？（默认不显式设置，跟随官方默认；当前普通模型为 128。需要扩大捕获窗口时再设 `CAPTURE`，例如 1024）
 5. 其他模型结束后要不要跑 DeepSeek-V4.1-Flash-1017？（跑；1 轮；**默认四卡** DP4/TP1/EP4 + capture 32 + `FULL_DECODE_ONLY`；只有整机可用卡全部空闲且用户同意时才尝试 DP8/EP8；要不要顺带跑逐 token 正确性？默认不跑）
 6. 有没有截止时间？（无；有则在会话内设一次性停止任务）
-7. 批次名？（`perf_cap1024_<日期>_<序号>`）
+7. 批次名？（`perf_<日期>_<序号>`）
 8. 用户的 Inductor 源码有新提交时，装的是不是当前 HEAD？不是就先问是否重建安装（见 `scripts/rebuild_torch_npu.sh`）。
 
 ## 固定规则
@@ -76,7 +76,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 | 文件 | 作用 | 说明 |
 |---|---|---|
 | `scripts/jobs.txt` | 任务清单，每行 `名字\|权重路径\|tp\|额外参数` | 跑哪些模型在这里改；`#` 开头的行忽略 |
-| `scripts/common.sh` | 路径和开关 | 全部可用环境变量覆盖：`V`、`BATCH`、`SCRIPTS`、`ROUNDS`（2）、`MAX_CARDS`（4）、`DEVICE_SETTLE`（15）、`DEVICE_WAIT`（1800）、`CAPTURE`（1024）、`CARD_ORDER`（可用卡偏好顺序）、`CORRECTNESS_REPEATS`（1）、`DEEPSEEK`（1） |
+| `scripts/common.sh` | 路径和开关 | 全部可用环境变量覆盖：`V`、`BATCH`、`SCRIPTS`、`ROUNDS`（2）、`MAX_CARDS`（4）、`DEVICE_SETTLE`（15）、`DEVICE_WAIT`（1800）、`CAPTURE`（默认不设置，使用官方默认捕获尺寸；需要专项实验时可设为 1024）、`CARD_ORDER`（可用卡偏好顺序）、`CORRECTNESS_REPEATS`（1）、`DEEPSEEK`（1） |
 | `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、按 `MAX_CARDS` 限制并发、记录状态和日志；每个任务用 `npu_run.sh` 包住 runner，选卡、等待和占位由 npu_run 负责；performance 结束后按 `DEEPSEEK` 接 DeepSeek，correctness 不接 | `PHASE=performance BATCH=... MAX_CARDS=4 ROUNDS=3 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
 | `scripts/deepseek.sh` | DeepSeek 阶段：动态选卡（默认 4 张）、`/dev/shm` 扩到 512G 并恢复、DP4/EP4 + capture 32 + decode-only 跑 1 轮，可选接正确性 | 可调 `DS_CARDS`(4) `DS_CTX`(40960) `DS_CAPTURE`(32) `DS_SEQS`(16) `DS_BATCHED`(2048) `DS_QPS`(4,16,inf) `DS_CORRECTNESS`(0) |
 | `scripts/deepseek_correctness.sh` | 逐 token 正确性：eager 参照 vs inductor 候选 | 需要 benchmark 副本支持 `--vllm-arg/--correctness-arg/--cudagraph-mode/--max-num-seqs`；用 `--ignore-eos` 强制 1024 token |
@@ -99,7 +99,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 6. 启动一个阶段：把 `PHASE`、`BATCH`、`JOBS_FILE`、`ROUNDS`、`MAX_CARDS`、`CAPTURE`、`DEEPSEEK`、`SCRIPTS` 作为环境变量，执行 `mkdir -p "$BATCH/logs" && PHASE=performance bash ./run_all.sh 2>&1 | tee -a "$BATCH/logs/master.log"`。只跑新增或补跑模型时把 `JOBS_FILE` 指向另一份清单；正确性阶段用 `PHASE=correctness`，不会触发 DeepSeek。
 7. 启动后 1–2 分钟核对 `JOB_LAUNCH` 的卡号、运行中服务的缓存环境变量、`environment.json` 里的 torch-npu 版本。
 8. 开每 10 分钟一次的监控回调（见固定规则）；有截止时间就在会话内设一次性停止任务，到点执行 `stop.sh`。
-9. 每个阶段结束（输出末尾是 `MASTER_END`）后先跑 `validate_results.py`。性能阶段需要 `--rounds` 和期望的 `--capture`；正确性分散在多个批次时，用可重复的 `--acc NAME=DIR` 合并。PASS=0、PARTIAL=1、FAIL=2；PARTIAL 表示有任务失败但成功条目的产物完整，FAIL 必须先处理，不能进入报告。
+9. 每个阶段结束（输出末尾是 `MASTER_END`）后先跑 `validate_results.py`。性能阶段需要 `--rounds`；只有显式设置过 `CAPTURE` 时才传对应的 `--capture`。正确性分散在多个批次时，用可重复的 `--acc NAME=DIR` 合并。PASS=0、PARTIAL=1、FAIL=2；PARTIAL 表示有任务失败但成功条目的产物完整，FAIL 必须先处理，不能进入报告。
 10. 校验通过后：`summarize.py` → `make_report_tables.py` → 写报告；`tar --exclude='*/cache'` 拉回本地；删监控定时任务；确认服务器现场干净。
 11. 报告发布前再确认：校验器无 ERROR、失败任务逐项列明、阈值外单元有解释、运行卡已释放。要回答"慢在哪"时，另跑 `deepseek_profile.sh`（独立工具，见下一节），结果不进批次报告的性能表。
 
@@ -108,7 +108,7 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 ```bash
 python scripts/validate_results.py \
   --batch "$BATCH" --jobs "$JOBS_FILE" --rounds "$ROUNDS" \
-  --capture "$CAPTURE" --json "$BATCH/validation.json"
+  --json "$BATCH/validation.json"
 
 # 正确性结果在别的批次目录时，按模型补充；可重复
 python scripts/validate_results.py \

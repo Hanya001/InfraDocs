@@ -6,9 +6,10 @@ WS=$V/inductor-meta-worktree
 # server copy of tests/benchmark (sync it first and verify md5)
 SCRIPTS=${SCRIPTS:-$V/scripts/benchmark_20261128_v9}
 # results/<batch>; must be a new directory
-BATCH=${BATCH:-$V/results/perf_cap1024_YYYYMMDD_NN}
+BATCH=${BATCH:-$V/results/perf_YYYYMMDD_NN}
 SHAREGPT=$V/datasets/ShareGPT_V3_unfiltered_cleaned_split.json
-CAPTURE=${CAPTURE:-1024}
+# Empty keeps the same default capture grid as the official benchmark.
+CAPTURE=${CAPTURE:-}
 ROUNDS=${ROUNDS:-2}
 MAX_CARDS=${MAX_CARDS:-4}
 DEVICE_SETTLE=${DEVICE_SETTLE:-15}

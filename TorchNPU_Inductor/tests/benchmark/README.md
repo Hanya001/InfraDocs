@@ -111,7 +111,7 @@ Embedding 正确性使用 `run_correctness.sh --embedding`，仅支持 DP=1；DP
 
 - `--devices`：实际使用的卡列表，数量必须等于 `--tp`（性能/正确性脚本为 `TP × DP`）。通常由 `npu_run.sh` 选好后通过 `{devices}` 传入；手动运行时用 `npu_run.sh run -n N -d 候选卡 -- bash run_x.sh --devices '{devices}' ...`。
 - `--cache-root`：复用已有缓存；省略则使用本次结果目录下的新缓存。
-- `--enable-prefix-caching`：开启 prefix cache，默认关闭。
+- `--enable-prefix-caching`：显式开启 prefix cache；默认不传该开关，与官方 benchmark 一样使用 vLLM/vllm-ascend 的默认配置。
 - `--enable-expert-parallel`、`--quantization`、`--trust-remote-code`、`--kv-cache-dtype`、`--tokenizer-mode`：传递对应的 vLLM 模型运行参数；W8A8C8/W4A8C8 使用 `--kv-cache-dtype int8`，DeepSeek-V4.1 官方 MXFP 权重使用 `--quantization deepseek_v4_fp8 --tokenizer-mode deepseek_v41`。
 - `--max-model-len`、`--gpu-memory-utilization`：按需覆盖上下文长度和 NPU 显存利用率；default 与 Inductor 必须保持一致。
 - `--max-num-seqs N`：性能脚本专用，覆盖每次调度的最大序列数（默认 128，与 vLLM 0.33.0 默认值一致）。

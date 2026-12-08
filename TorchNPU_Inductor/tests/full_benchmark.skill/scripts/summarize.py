@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize capture-1024 batch results (performance and accuracy) as Markdown and JSON."""
+"""Summarize benchmark results (performance and accuracy) as Markdown and JSON."""
 import argparse
 import json
 import statistics

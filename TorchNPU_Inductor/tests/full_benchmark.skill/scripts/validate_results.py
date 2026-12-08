@@ -163,7 +163,8 @@ def validate_performance(batch, name, rounds, capture, errors, warnings):
                     max_size = requested.get("max_cudagraph_capture_size")
                     ladder = tuple(requested.get("cudagraph_capture_sizes") or ())
                     if max_size is None:
-                        errors.append(f"{server_path}: missing max_cudagraph_capture_size")
+                        if capture is not None:
+                            errors.append(f"{server_path}: missing max_cudagraph_capture_size")
                     else:
                         capture_values[(track, repeat)] = max_size
                         if capture is not None and max_size != capture:

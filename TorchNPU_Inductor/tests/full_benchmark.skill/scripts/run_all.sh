@@ -48,8 +48,9 @@ USED_TP=0
 
 run_job() {
   local name=$1 model=$2 tp=$3 extra=$4 candidates=$5 rc
-  local -a extra_args=()
+  local -a extra_args=() capture_args=()
   [[ -n $extra ]] && read -r -a extra_args <<< "$extra"
+  [[ -n $CAPTURE ]] && capture_args=(--capture-size "$CAPTURE")
   log "JOB_START phase=$PHASE name=$name model=$model tp=$tp candidates=$candidates"
   if [[ -n ${DRY_RUN:-} ]]; then
     # dry run: stand in for the real job so assignment and the card budget can be checked
@@ -63,7 +64,7 @@ run_job() {
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/run_performance.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
-      --capture-size "$CAPTURE" --repeats "$ROUNDS" "${extra_args[@]}" \
+      "${capture_args[@]}" --repeats "$ROUNDS" "${extra_args[@]}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/performance_$name.log"
     rc=${PIPESTATUS[0]}
   else
@@ -92,7 +93,7 @@ launch() {
 
 declare -A RUNNING=()
 pending=("${JOBS[@]}")
-log "MASTER_START phase=$PHASE host=$(hostname) jobs=${#JOBS[@]} jobs_file=$JOBS_FILE max_cards=$MAX_CARDS candidates=$CANDIDATES capture=$CAPTURE rounds=$ROUNDS correctness_repeats=$CORRECTNESS_REPEATS"
+log "MASTER_START phase=$PHASE host=$(hostname) jobs=${#JOBS[@]} jobs_file=$JOBS_FILE max_cards=$MAX_CARDS candidates=$CANDIDATES capture=${CAPTURE:-default} rounds=$ROUNDS correctness_repeats=$CORRECTNESS_REPEATS"
 
 while (( ${#pending[@]} || ${#RUNNING[@]} )); do
   for pid in "${!RUNNING[@]}"; do

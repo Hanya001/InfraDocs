@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the Markdown tables for the cap-1024 batch report from summary.json."""
+"""Render Markdown tables for a benchmark report from summary.json."""
 import json
 import re
 import statistics
