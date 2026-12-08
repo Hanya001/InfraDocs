@@ -144,7 +144,7 @@ start_server() {
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/../serving_performance/server.py" run --model "$MODEL" --track "$track" \
-    --port "$port" --tp "$TP" "$PREFIX_CACHING" "${EXTRA_ARGS[@]}" \
+    --port "$port" --tp "$TP" "$PREFIX_CACHING" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
     --metadata "$prefix.server.json" -- --seed 0 > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
   "$PYTHON" "$SCRIPTS/../serving_performance/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"
@@ -157,7 +157,7 @@ for track in $TRACKS; do
     --label "$track" --out "$ROOT/accuracy/$track" \
     --vllm-ascend-source "$WORKSPACE/vllm-ascend" --benchmark-home "$AISBENCH_HOME" \
     --mmlu-dataset "$MMLU" --gsm8k-dataset "$GSM8K" \
-    --tasks "$TASKS" --num-prompts "$NUM_PROMPTS" "${FIXED_ARGS[@]}" $ALLOW_RESPONSE_ANOMALIES
+    --tasks "$TASKS" --num-prompts "$NUM_PROMPTS" "${FIXED_ARGS[@]+"${FIXED_ARGS[@]}"}" $ALLOW_RESPONSE_ANOMALIES
   stop_server
   if [[ $track == inductor ]]; then
     "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$ROOT/accuracy/inductor.server.log" \
@@ -179,7 +179,7 @@ if [[ $TRACKS == *' '* ]]; then
       --tasks "$TASKS" --out "$ROOT/accuracy/compare$suffix.json"
     evidence=()
     [[ -f $ROOT/accuracy/inductor_evidence.json ]] && evidence=("$ROOT/accuracy/inductor_evidence.json")
-    "$PYTHON" "$SCRIPTS/../report/report.py" "$ROOT/accuracy/compare$suffix.json" "${evidence[@]}" \
+    "$PYTHON" "$SCRIPTS/../report/report.py" "$ROOT/accuracy/compare$suffix.json" "${evidence[@]+"${evidence[@]}"}" \
       --out "$ROOT/accuracy/SUMMARY$suffix.md"
     cat "$ROOT/accuracy/SUMMARY$suffix.md"
   done

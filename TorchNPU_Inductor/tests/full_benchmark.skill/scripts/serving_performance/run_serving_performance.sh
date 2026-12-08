@@ -54,7 +54,7 @@ DEVICES=0
 TP=1
 DP=1
 CACHE_ROOT=
-PREFIX_CACHING=()
+PREFIX_CACHING=
 EXTRA_ARGS=()
 VLLM_ARGS=()
 MAX_NUM_SEQS=(--max-num-seqs 128)
@@ -78,7 +78,7 @@ while [[ $# -gt 0 ]]; do
     --tp) TP=$2; shift 2 ;;
     --dp) DP=$2; shift 2 ;;
     --cache-root) CACHE_ROOT=$2; shift 2 ;;
-    --enable-prefix-caching) PREFIX_CACHING=(--enable-prefix-caching); shift ;;
+    --enable-prefix-caching) PREFIX_CACHING=--enable-prefix-caching; shift ;;
     --enable-expert-parallel) EXTRA_ARGS+=(--enable-expert-parallel); shift ;;
     --quantization) EXTRA_ARGS+=(--quantization "$2"); shift 2 ;;
     --trust-remote-code) EXTRA_ARGS+=(--trust-remote-code); shift ;;
@@ -190,9 +190,9 @@ start_server() {
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
-    --port "$port" --tp "$TP" --dp "$DP" "$PREFIX_CACHING" "${CAPTURE_ARGS[@]}" "${EXTRA_ARGS[@]}" \
-    "${MAX_NUM_SEQS[@]}" "${CUDAGRAPH_ARGS[@]}" "${track_args[@]}" \
-    --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]}" > "$prefix.server.log" 2>&1 &
+    --port "$port" --tp "$TP" --dp "$DP" $PREFIX_CACHING "${CAPTURE_ARGS[@]+"${CAPTURE_ARGS[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
+    "${MAX_NUM_SEQS[@]+"${MAX_NUM_SEQS[@]}"}" "${CUDAGRAPH_ARGS[@]+"${CUDAGRAPH_ARGS[@]}"}" "${track_args[@]+"${track_args[@]}"}" \
+    --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]+"${VLLM_ARGS[@]}"}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
   "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
 }
@@ -284,7 +284,7 @@ for ((round=1; round<=REPEATS; round++)); do
   compare_loads "$round"
 done
 if (( ${#COMPARISONS[@]} )); then
-  "$PYTHON" "$SCRIPTS/../report/report.py" "${COMPARISONS[@]}" --out "$ROOT/performance/SUMMARY.md"
+  "$PYTHON" "$SCRIPTS/../report/report.py" "${COMPARISONS[@]+"${COMPARISONS[@]}"}" --out "$ROOT/performance/SUMMARY.md"
   cat "$ROOT/performance/SUMMARY.md"
 else
   echo "SUMMARY_SKIPPED no comparisons (single-track run)"

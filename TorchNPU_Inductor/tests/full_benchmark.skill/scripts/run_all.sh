@@ -58,7 +58,7 @@ run_job() {
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/serving_performance/run_serving_performance.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
-      "${capture_args[@]}" --repeats "$ROUNDS" "${extra_args[@]}" \
+      "${capture_args[@]+"${capture_args[@]}"}" --repeats "$ROUNDS" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/serving_performance_$name.log"
     rc=${PIPESTATUS[0]}
   elif [[ $PHASE == engine_performance ]]; then
@@ -66,7 +66,7 @@ run_job() {
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/engine_performance/run_engine_performance.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/offline" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
-      --tests latency,throughput --repeats "$ROUNDS" "${extra_args[@]}" \
+      --tests latency,throughput --repeats "$ROUNDS" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/engine_performance_$name.log"
     rc=${PIPESTATUS[0]}
   elif [[ $PHASE == precision ]]; then
@@ -74,7 +74,7 @@ run_job() {
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/precision/run_precision.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/acc" --devices '{devices}' --tp "$tp" \
-      --repeats "$PRECISION_REPEATS" "${extra_args[@]}" \
+      --repeats "$PRECISION_REPEATS" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/precision_$name.log"
     rc=${PIPESTATUS[0]}
   else
@@ -83,7 +83,7 @@ run_job() {
       bash "$SCRIPTS/task_accuracy/run_task_accuracy.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/acc/accuracy" --devices '{devices}' --tp "$tp" \
       --aisbench-home "$AISBENCH_HOME" --mmlu "$MMLU" --gsm8k "$GSM8K" \
-      --tasks "$TASKS" --num-prompts "$TASK_NUM_PROMPTS" "${fixed_data_args[@]}" "${extra_args[@]}" \
+      --tasks "$TASKS" --num-prompts "$TASK_NUM_PROMPTS" "${fixed_data_args[@]+"${fixed_data_args[@]}"}" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/task_accuracy_$name.log"
     rc=${PIPESTATUS[0]}
   fi
@@ -103,7 +103,7 @@ launch() {
 }
 
 declare -A RUNNING=()
-pending=("${JOBS[@]}")
+pending=("${JOBS[@]+"${JOBS[@]}"}")
 log "MASTER_START phase=$PHASE host=$(hostname) jobs=${#JOBS[@]} jobs_file=$JOBS_FILE max_cards=$MAX_CARDS candidates=$CANDIDATES capture=${CAPTURE:-default} rounds=$ROUNDS precision_repeats=$PRECISION_REPEATS"
 
 while (( ${#pending[@]} || ${#RUNNING[@]} )); do

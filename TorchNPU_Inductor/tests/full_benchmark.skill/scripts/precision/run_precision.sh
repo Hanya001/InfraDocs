@@ -148,8 +148,8 @@ start_server() {
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/../serving_performance/server.py" run --model "$MODEL" --track "$track" \
-    --port "$port" --tp "$TP" --dp "$DP" --max-model-len 8192 "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" \
-    --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]}" > "$prefix.server.log" 2>&1 &
+    --port "$port" --tp "$TP" --dp "$DP" --max-model-len 8192 "$PREFIX_CACHING" "${SERVER_EXTRA[@]+"${SERVER_EXTRA[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
+    --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]+"${VLLM_ARGS[@]}"}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
   "$PYTHON" "$SCRIPTS/../serving_performance/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
 }
@@ -170,14 +170,14 @@ for track in eager inductor; do
       --cache-dir "$CACHE_ROOT/$track" \
       --out "$ROOT/correctness/$track.runtime.json" --timeout "$TIMEOUT" -- \
       "$PYTHON" "$SCRIPTS/precision.py" "$OPERATION" --model "$MODEL" --track "$track" \
-      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]}" "${EXTRA_ARGS[@]}" "${PRECISION_ARGS[@]}"
+      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]+"${SERVER_EXTRA[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" "${PRECISION_ARGS[@]+"${PRECISION_ARGS[@]}"}"
     continue
   fi
   start_server "$track"
   "$PYTHON" "$SCRIPTS/precision.py" generate --model "$MODEL" --track "$track" \
     --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" \
     --base-url "$BASE_URL" --server-metadata "$ROOT/correctness/$track.server.json" \
-    --request-timeout "$TIMEOUT" "${PRECISION_ARGS[@]}"
+    --request-timeout "$TIMEOUT" "${PRECISION_ARGS[@]+"${PRECISION_ARGS[@]}"}"
   stop_server
 done
 
@@ -186,7 +186,7 @@ if [[ $DP -gt 1 ]]; then
 fi
 "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence \
   --run-config "$ROOT/correctness/inductor/run_config.json" \
-  "${EVIDENCE_ARGS[@]}" \
+  "${EVIDENCE_ARGS[@]+"${EVIDENCE_ARGS[@]}"}" \
   --cache-dir "$CACHE_ROOT/inductor" --out "$ROOT/correctness/inductor_evidence.json"
 
 TYPE=generation

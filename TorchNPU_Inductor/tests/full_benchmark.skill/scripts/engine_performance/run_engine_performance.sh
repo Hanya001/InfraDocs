@@ -98,8 +98,8 @@ run_one() {
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/engine_performance.py" run --benchmark "$test" --track "$track" \
-    --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]}" \
-    -- "${EXTRA_ARGS[@]}" 2>&1 | tee "$prefix.log"
+    --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]+"${dataset_args[@]}"}" \
+    -- "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" 2>&1 | tee "$prefix.log"
   if [[ $track == inductor ]]; then
     "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$prefix.log" \
       --cache-dir "$CACHE_ROOT/inductor" --out "$prefix.evidence.json"
@@ -122,5 +122,5 @@ for ((round=1; round<=REPEATS; round++)); do
     COMPARISONS+=("$output")
   done
 done
-"$PYTHON" "$SCRIPTS/../report/report.py" "${COMPARISONS[@]}" \
+"$PYTHON" "$SCRIPTS/../report/report.py" "${COMPARISONS[@]+"${COMPARISONS[@]}"}" \
   --out "$ROOT/offline_performance/SUMMARY.md"
