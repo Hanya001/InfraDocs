@@ -23,6 +23,8 @@ Options:
   --max-num-seqs N  Override maximum number of sequences per iteration (default: 32)
   --cudagraph-mode MODE  Graph capture mode for both tracks, e.g. FULL_DECODE_ONLY
                    (default: leave vLLM's choice). Only valid for default/inductor.
+  --inductor-emulate-precision-casts
+                   Preserve intermediate BF16/FP16 casts on the Inductor track only.
   --tracks LIST   Space- or comma-separated tracks to run (default: "default inductor").
                    Runs with one track skip the default/inductor comparison.
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
@@ -55,6 +57,7 @@ EXTRA_ARGS=()
 VLLM_ARGS=()
 MAX_NUM_SEQS=()
 CUDAGRAPH_MODE=
+INDUCTOR_EMULATE_PRECISION_CASTS=0
 TRACKS="default inductor"
 REPEATS=3
 TIMEOUT=21600
@@ -86,6 +89,7 @@ while [[ $# -gt 0 ]]; do
     --gpu-memory-utilization) EXTRA_ARGS+=(--gpu-memory-utilization "$2"); shift 2 ;;
     --max-num-seqs) MAX_NUM_SEQS=(--max-num-seqs "$2"); shift 2 ;;
     --cudagraph-mode) CUDAGRAPH_MODE=$2; shift 2 ;;
+    --inductor-emulate-precision-casts) INDUCTOR_EMULATE_PRECISION_CASTS=1; shift ;;
     --tracks) TRACKS=${2//,/ }; shift 2 ;;
     --vllm-arg) VLLM_ARGS+=("$2"); shift 2 ;;
     --repeats) REPEATS=$2; shift 2 ;;
@@ -173,6 +177,10 @@ trap stop_server EXIT
 
 start_server() {
   local track=$1 round=$2 port
+  local track_args=()
+  if [[ $track == inductor && $INDUCTOR_EMULATE_PRECISION_CASTS -eq 1 ]]; then
+    track_args=(--inductor-emulate-precision-casts)
+  fi
   port=$(free_port)
   BASE_URL=http://127.0.0.1:$port
   local prefix=$ROOT/performance/$track.repeat$round
@@ -181,7 +189,7 @@ start_server() {
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/server.py" run --model "$MODEL" --track "$track" \
     --port "$port" --tp "$TP" --dp "$DP" "$PREFIX_CACHING" "${CAPTURE_ARGS[@]}" "${EXTRA_ARGS[@]}" \
-    "${MAX_NUM_SEQS[@]}" "${CUDAGRAPH_ARGS[@]}" \
+    "${MAX_NUM_SEQS[@]}" "${CUDAGRAPH_ARGS[@]}" "${track_args[@]}" \
     --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
   "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"

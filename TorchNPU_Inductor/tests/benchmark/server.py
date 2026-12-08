@@ -24,7 +24,8 @@ def compilation_config_dict(vllm_config):
     return {"backend": config_value(config.backend),
             "cudagraph_mode": config_value(config.cudagraph_mode),
             "level": config_value(getattr(config, "level", getattr(vllm_config, "optimization_level", None))),
-            "mode": config_value(getattr(config, "mode", getattr(vllm_config, "performance_mode", None)))}
+            "mode": config_value(getattr(config, "mode", getattr(vllm_config, "performance_mode", None))),
+            "inductor_compile_config": getattr(config, "inductor_compile_config", None)}
 
 
 def record_server_config(command, metadata, requested):
@@ -48,6 +49,8 @@ def run(args, parser):
         parser.error("--port must be in 0..65535 and --tp and --dp must be positive")
     if args.cudagraph_mode and args.track not in ("default", "inductor"):
         parser.error("--cudagraph-mode is only valid with --track default or inductor")
+    if args.inductor_emulate_precision_casts and args.track != "inductor":
+        parser.error("--inductor-emulate-precision-casts is only valid with --track inductor")
     if args.cudagraph_capture_sizes and args.max_cudagraph_capture_size \
             and args.max_cudagraph_capture_size != max(args.cudagraph_capture_sizes):
         parser.error("--max-cudagraph-capture-size must equal the largest --cudagraph-capture-sizes entry")
@@ -80,6 +83,10 @@ def run(args, parser):
     else:
         if args.track == "inductor":
             compilation["backend"] = "inductor"
+            if args.inductor_emulate_precision_casts:
+                compilation["inductor_compile_config"] = {
+                    "emulate_precision_casts": True
+                }
         if compilation:
             requested_compilation = dict(compilation)
             command.extend(["--compilation-config", json.dumps(compilation, separators=(",", ":"))])
@@ -168,6 +175,7 @@ def main():
     run_parser.add_argument("--max-num-seqs", type=int, default=32)
     run_parser.add_argument("--gpu-memory-utilization", type=float, default=0.80)
     run_parser.add_argument("--cudagraph-mode")
+    run_parser.add_argument("--inductor-emulate-precision-casts", action="store_true")
     run_parser.add_argument("--max-cudagraph-capture-size", type=int,
                             help="Largest batch (in tokens) to capture graphs for; applies to default and inductor.")
     run_parser.add_argument("--cudagraph-capture-sizes", type=int, nargs="+",

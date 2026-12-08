@@ -28,7 +28,8 @@ def actual_compilation_config(llm):
     return {"backend": config_value(config.backend),
             "cudagraph_mode": config_value(config.cudagraph_mode),
             "level": config_value(getattr(config, "level", getattr(vllm_config, "optimization_level", None))),
-            "mode": config_value(getattr(config, "mode", getattr(vllm_config, "performance_mode", None)))}
+            "mode": config_value(getattr(config, "mode", getattr(vllm_config, "performance_mode", None))),
+            "inductor_compile_config": getattr(config, "inductor_compile_config", None)}
 
 PROMPTS_SHORT_ACC = [
     "Hello, my name is",
@@ -118,6 +119,10 @@ def engine_kwargs(args):
         kwargs["compilation_config"] = {"backend": "inductor"}
         if args.cudagraph_mode:
             kwargs["compilation_config"]["cudagraph_mode"] = args.cudagraph_mode
+        if args.inductor_emulate_precision_casts:
+            kwargs["compilation_config"]["inductor_compile_config"] = {
+                "emulate_precision_casts": True
+            }
     if args.track == "eager" or args.enforce_eager:
         kwargs["enforce_eager"] = True
     if getattr(args, "enable_expert_parallel", False):
@@ -143,6 +148,8 @@ def validate_engine_args(args, parser):
         parser.error("--tp, --dp and --repeats must be positive")
     if args.cudagraph_mode and args.track != "inductor":
         parser.error("--cudagraph-mode is only valid with --track inductor")
+    if args.inductor_emulate_precision_casts and args.track != "inductor":
+        parser.error("--inductor-emulate-precision-casts is only valid with --track inductor")
     if getattr(args, "mtp", False) and args.mtp_tokens < 1:
         parser.error("--mtp-tokens must be positive")
     try:
@@ -406,11 +413,17 @@ def divergence_side(row, position, token_id, other_row):
             "logprob_in_other_topk": cross_logprob}
 
 
-def pr_rule_failure(reference, candidate, prefill_tolerance, decode_tolerance):
+def pr_rule_failure(reference, candidate, prefill_tolerance, decode_tolerance, position_limit=None):
     if not reference.get("logprobs") or not candidate.get("logprobs"):
         return {"reason": "missing_logprobs"}
     reference_ids = reference["token_ids"]
     candidate_ids = candidate["token_ids"]
+    if position_limit is not None:
+        if len(reference_ids) < position_limit or len(candidate_ids) < position_limit:
+            return {"reason": "insufficient_tokens", "position_limit": position_limit,
+                    "len_reference": len(reference_ids), "len_candidate": len(candidate_ids)}
+        reference_ids = reference_ids[:position_limit]
+        candidate_ids = candidate_ids[:position_limit]
     for position, (reference_token, candidate_token) in enumerate(zip(reference_ids, candidate_ids)):
         reference_candidates = candidate_map(reference, position)
         candidate_candidates = candidate_map(candidate, position)
@@ -436,7 +449,7 @@ def pr_rule_failure(reference, candidate, prefill_tolerance, decode_tolerance):
                     "position": position, "reference_token": reference_token,
                     "candidate_token": candidate_token, "logprob_diff": difference,
                     "tolerance": tolerance}
-    if len(reference_ids) != len(candidate_ids):
+    if position_limit is None and len(reference_ids) != len(candidate_ids):
         return {"reason": "token_length_mismatch", "len_reference": len(reference_ids),
                 "len_candidate": len(candidate_ids)}
     return None
@@ -464,6 +477,9 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
                               "reference": divergence_side(x, first, reference_token, y),
                               "candidate": divergence_side(y, first, candidate_token, x)}})
         pr_failure = pr_rule_failure(x, y, prefill_tolerance, decode_tolerance)
+        pr_3token_failure = pr_rule_failure(
+            x, y, prefill_tolerance, decode_tolerance, position_limit=3
+        )
         differences = []
         overlaps = []
         if x.get("logprobs") and y.get("logprobs"):
@@ -480,7 +496,8 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
             "mean_abs_logprob_diff": sum(differences) / len(differences) if differences else None,
             "max_abs_logprob_diff": max(differences) if differences else None,
             "mean_topk_overlap": sum(overlaps) / len(overlaps) if overlaps else None,
-            "pr_failure": pr_failure})
+            "pr_failure": pr_failure,
+            "pr_3token_failure": pr_3token_failure})
     mean_diffs = [row["mean_abs_logprob_diff"] for row in logprob_rows
                   if row["mean_abs_logprob_diff"] is not None]
     max_diffs = [row["max_abs_logprob_diff"] for row in logprob_rows
@@ -492,6 +509,9 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
                "max_abs_logprob_diff": max(max_diffs) if max_diffs else None,
                "mean_topk_overlap": sum(overlaps) / len(overlaps) if overlaps else None}
     within = all(row["pr_failure"] is None for row in logprob_rows)
+    pr_3token_passed_prompts = sum(
+        row["pr_3token_failure"] is None for row in logprob_rows
+    )
     return {"comparison_type": "generation", "n_prompts": len(reference),
             "text_identical": sum(x["text"] == y["text"] for x, y in zip(reference, candidate)),
             "token_identical": sum(x["token_ids"] == y["token_ids"] for x, y in zip(reference, candidate)),
@@ -499,7 +519,11 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
             "logprob_tolerance": {"prefill_abs_logprob_diff_max": prefill_tolerance,
                                   "decode_abs_logprob_diff_max": decode_tolerance,
                                   "decode_topk": DECODE_TOPK},
-            "logprob_within_tolerance": within, "logprob_by_prompt": logprob_rows}
+            "logprob_within_tolerance": within,
+            "pr_3token_position_limit": 3,
+            "pr_3token_passed_prompts": pr_3token_passed_prompts,
+            "pr_3token_within_tolerance": pr_3token_passed_prompts == len(reference),
+            "logprob_by_prompt": logprob_rows}
 
 
 def compare_embeddings(reference, candidate, cosine_min, abs_diff_max):
@@ -558,6 +582,7 @@ def add_engine_args(parser, embedding_mode=False):
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--cudagraph-mode")
+    parser.add_argument("--inductor-emulate-precision-casts", action="store_true")
     parser.add_argument("--quantization")
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--tokenizer-mode")

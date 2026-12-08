@@ -17,8 +17,13 @@ def format_speedup(value, digits=3):
 def describe(data, source):
     kind = data.get("comparison_type", "unknown")
     if kind == "generation":
+        pr_3token_passed = data.get("pr_3token_passed_prompts")
+        pr_3token = (f"{pr_3token_passed}/{data['n_prompts']}"
+                     if pr_3token_passed is not None else "未记录")
         result = (f"token {data['token_identical']}/{data['n_prompts']}；"
                   f"text {data['text_identical']}/{data['n_prompts']}；"
+                  f"PR 3 token {pr_3token}；"
+                  f"PR 3 token 容差 {data.get('pr_3token_within_tolerance')}；"
                   f"logprob 容差 {data.get('logprob_within_tolerance')}")
     elif kind == "embedding":
         cosine = min(row["cosine"] for row in data["embedding_metrics"])

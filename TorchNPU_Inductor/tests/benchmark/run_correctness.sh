@@ -30,6 +30,8 @@ Options:
                     repeatable, for sampling flags such as --ignore-eos.
   --cudagraph-mode MODE  Graph-capture mode for the compiled tracks (for example
                     FULL_DECODE_ONLY).  Unset keeps the vLLM preset default.
+  --inductor-emulate-precision-casts
+                    Preserve intermediate BF16/FP16 casts on the Inductor track only.
   --max-num-seqs N  Server-side concurrency cap (default: vLLM's 32).
   -h, --help      Show this help
 EOF
@@ -50,6 +52,7 @@ TIMEOUT=7200
 VLLM_ARGS=()
 CORRECTNESS_ARGS=()
 CUDAGRAPH_MODE=
+INDUCTOR_EMULATE_PRECISION_CASTS=0
 MAX_NUM_SEQS=
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -77,6 +80,7 @@ while [[ $# -gt 0 ]]; do
     --vllm-arg) VLLM_ARGS+=("$2"); shift 2 ;;
     --correctness-arg) CORRECTNESS_ARGS+=("$2"); shift 2 ;;
     --cudagraph-mode) CUDAGRAPH_MODE=$2; shift 2 ;;
+    --inductor-emulate-precision-casts) INDUCTOR_EMULATE_PRECISION_CASTS=1; shift ;;
     --max-num-seqs) MAX_NUM_SEQS=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -155,6 +159,9 @@ for track in eager inductor; do
   [[ -n $MAX_NUM_SEQS ]] && SERVER_EXTRA+=(--max-num-seqs "$MAX_NUM_SEQS")
   if [[ -n $CUDAGRAPH_MODE && $track != eager ]]; then
     SERVER_EXTRA+=(--cudagraph-mode "$CUDAGRAPH_MODE")
+  fi
+  if [[ $track == inductor && $INDUCTOR_EMULATE_PRECISION_CASTS -eq 1 ]]; then
+    SERVER_EXTRA+=(--inductor-emulate-precision-casts)
   fi
   echo "CORRECTNESS_START model=$MODEL track=$track devices=$DEVICES"
   if [[ $DP -eq 1 ]]; then

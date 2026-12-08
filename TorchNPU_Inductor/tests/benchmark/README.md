@@ -118,6 +118,7 @@ Embedding 正确性使用 `run_correctness.sh --embedding`，仅支持 DP=1；DP
 - `--vllm-arg VALUE`：性能脚本专用，可重复，把参数原样透传给 vLLM 服务端，用于脚本没有包装的选项，例如 `--vllm-arg --block-size --vllm-arg 128`。
 - `--dp N`：设置数据并行度，设备数必须等于 `TP × DP`，用于 DeepSeek-V4.1 官方推荐的 DP8/TP1/EP8 等拓扑。
 - `--repeats`：正确性重复生成次数或性能轮数；两个性能脚本默认 3 轮，也允许显式指定 1 轮。
+- `--inductor-emulate-precision-casts`：正确性和在线性能脚本专用，只给 Inductor 的 `inductor_compile_config` 设置 `emulate_precision_casts=True`，保留 eager/default 的原有配置。
 - 在线性能脚本每次停止服务后最多等待 300 秒，用 `check-devices --ignore-processes` 只看 HBM，等显存回落后再启动下一条路径或下一轮；npu_run 的占位进程不影响这个判断。
 - `--tests LIST`：离线性能脚本专用，可选 `latency,throughput` 中的一个或两个。
 - `--load-format NAME`：离线性能脚本专用，可设置 `dummy`；省略时使用真实模型权重。
@@ -131,7 +132,7 @@ Embedding 正确性使用 `run_correctness.sh --embedding`，仅支持 DP=1；DP
 
 每个阶段都会生成 `SUMMARY.md`，原始结果保留在同目录下。
 
-- 正确性重点看 token 一致数、logprob 差异和分叉点候选。采样固定 `temperature=0`、`top_p=1.0`、`top_k=0`、`seed=0`、`max_tokens=1024`、`ignore_eos=False`，并返回 Top-20 logprobs；`logprob_within_tolerance` 按 PR 规则判定：prefill Token ID 必须相同且 logprob 绝对误差不超过 0.0689；decode 误差不超过 0.1378，Token 不同时 eager Token 必须出现在 Inductor 的 Top-20 中。每个 prompt 的 `pr_failure` 记录首个失败原因，原有长文本和分叉统计保留。
+- 正确性重点看 token 一致数、logprob 差异和分叉点候选。采样固定 `temperature=0`、`top_p=1.0`、`top_k=0`、`seed=0`、`max_tokens=1024`、`ignore_eos=False`，并返回 Top-20 logprobs。`pr_3token_passed_prompts` 和 `pr_3token_within_tolerance` 对应 vllm-ascend PR 的前 3 token 规则：位置 0 要求 token 相同且 logprob 绝对误差不超过 0.0689；位置 1、2 的误差不超过 0.1378，token 不同时要求 eager 所选 token 出现在 Inductor 的 Top-20 中并交叉比较该 token 的 logprob。`logprob_within_tolerance` 仍按全部生成位置逐位置判定：prefill Token ID 必须相同且 logprob 绝对误差不超过 0.0689；decode 误差不超过 0.1378，Token 不同时 eager Token 必须出现在 Inductor 的 Top-20 中。每个 prompt 分别记录 `pr_3token_failure` 和全序列 `pr_failure`，原有长文本和分叉统计保留。
 - 任务集重点看两条路径的分数差；`selection_sha256` 相同表示样本集合一致。
 - 性能统一报告 Inductor 相对 default 的加速比，三项均为越高越好：吞吐加速比=`Inductor/default`，TPOT、TTFT 加速比=`default/Inductor`。大于 1 表示 Inductor 更快。
 - 默认阈值分别为吞吐加速比 >=0.95、TPOT 加速比 >=1/1.05（约 0.95238）、TTFT 加速比 >=1/1.10（约 0.90909），与原“TPOT 劣化不超过 5%、TTFT 劣化不超过 10%”等价。
