@@ -122,8 +122,8 @@ Embedding 正确性使用 `run_correctness.sh --embedding`，仅支持 DP=1；DP
 - 在线性能脚本每次停止服务后最多等待 300 秒，用 `check-devices --ignore-processes` 只看 HBM，等显存回落后再启动下一条路径或下一轮；npu_run 的占位进程不影响这个判断。
 - `--tests LIST`：离线性能脚本专用，可选 `latency,throughput` 中的一个或两个。
 - `--load-format NAME`：离线性能脚本专用，可设置 `dummy`；省略时使用真实模型权重。
-- `--capture-size N`：性能脚本专用。同时给 default 和 Inductor 设置图捕获上限，并展开为尺寸阶梯 `[1,2,4,8,16,24,32]` 加不超过 N 的 2 的幂（N 为 32 或 ≥64 的 2 的幂）。省略时两条路径都保持 vLLM 默认值（32）。比较 Inductor 的净收益时应固定该值，否则捕获窗口不同会混淆结论。
-- `--qps LIST`：性能脚本专用，逗号分隔的 ShareGPT 到达率，默认 `1,4,16,inf`；填 `none` 跳过 ShareGPT。
+- `--capture-size N`：性能脚本专用。同时给 default 和 Inductor 设置图捕获上限，并展开为尺寸阶梯 `[1,2,4,8,16,24,32]` 加不超过 N 的 2 的幂（N 为 32 或 ≥64 的 2 的幂）。省略时两条路径都保持 vLLM/vllm-ascend 的默认选择。比较 Inductor 的净收益时应固定该值，否则捕获窗口不同会混淆结论。
+- `--qps LIST`：性能脚本专用，逗号分隔的 ShareGPT 到达率，默认 `4,16,inf`；填 `none` 跳过 ShareGPT。ShareGPT 默认预热 10 条请求，预热不计入正式结果。
 - `--skip-long`：性能脚本专用，跳过 random 8192/32768 长上下文负载。
 - `--load-retries N`：性能脚本专用。某个负载的请求失败或数量不完整时，在同一服务上重跑该负载，最多再试 N 次（默认 2，0 为不重试）。每次失败的结果保留为 `<名字>.failed_attempt<k>.json`，重试成功后任务继续；全部尝试都失败才返回非零。
 - `--timeout`：进程超时秒数。

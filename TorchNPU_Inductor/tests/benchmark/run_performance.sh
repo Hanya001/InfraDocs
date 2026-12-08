@@ -31,9 +31,10 @@ Options:
   --vllm-arg VALUE Pass VALUE straight through to the vLLM server; repeatable, for
                    options this script does not wrap (for example --block-size 128)
   --repeats N     Number of default/Inductor rounds (default: 3)
-  --capture-size N  Max cudagraph capture size in tokens for BOTH tracks (default: vLLM's 32).
+  --capture-size N  Max cudagraph capture size in tokens for BOTH tracks
+                   (default: leave vLLM/vllm-ascend's choice).
                    Expands to sizes [1,2,4,8,16,24,32] then powers of two up to N.
-  --qps LIST      Comma-separated ShareGPT request rates (default: 1,4,16,inf).
+  --qps LIST      Comma-separated ShareGPT request rates (default: 4,16,inf).
                    Use 'none' to skip ShareGPT loads.
   --skip-long     Skip the random 8192/32768 long-context loads.
   --load-retries N  Extra attempts for a load whose requests fail or come back incomplete
@@ -63,7 +64,7 @@ REPEATS=3
 TIMEOUT=21600
 CAPTURE_SIZE=
 CAPTURE_ARGS=()
-QPS_LIST="1 4 16 inf"
+QPS_LIST="4 16 inf"
 SKIP_LONG=0
 LOAD_RETRIES=2
 while [[ $# -gt 0 ]]; do
