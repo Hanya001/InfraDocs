@@ -648,6 +648,11 @@ def main():
     if performance is None and offline_performance is None and correctness is None and task_accuracy is None:
         errors.append("no performance, offline performance, precision or task accuracy results found")
 
+    # Each phase collected its own warnings; surface them in the summary as well.
+    for section in (performance, offline_performance, correctness, task_accuracy):
+        if section:
+            warnings.extend(section["warnings"])
+
     failed_tasks = []
     if performance:
         failed_tasks.extend({"phase": "performance", **item}
