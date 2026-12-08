@@ -381,7 +381,7 @@ def main():
             engine_compare = entry / "offline" / "offline_performance" / "compare"
             for path in sorted(engine_compare.glob("*.json")) if engine_compare.is_dir() else []:
                 engine_results.append((entry.name, load(path), path))
-            task_compare = entry / "acc" / "accuracy" / "compare.json"
+            task_compare = entry / "task_accuracy" / "accuracy" / "compare.json"
             if task_compare.is_file():
                 task_results.append((entry.name, load(task_compare), task_compare))
             if (entry / "acc" / "correctness" / "compare.json").is_file():

@@ -241,7 +241,13 @@ def execute(command, timeout_s, environment):
     grace_s = 30
     main_exit_at = None
     eof = False
+    fatal_reason = None
+    drain_until = None
     while return_code is None:
+        if fatal_reason is not None and ((eof and process.poll() is not None)
+                                         or time.monotonic() >= drain_until):
+            return_code, reason, grace_s = 1, fatal_reason, 10
+            break
         if received_signal:
             return_code, reason, grace_s = 128 + received_signal[0], f"received signal {received_signal[0]}", 5
             break
@@ -255,7 +261,7 @@ def execute(command, timeout_s, environment):
         if child_return_code is not None:
             if main_exit_at is None:
                 main_exit_at = time.monotonic()
-            if eof or time.monotonic() - main_exit_at >= 2:
+            if fatal_reason is None and (eof or time.monotonic() - main_exit_at >= 2):
                 return_code = child_return_code
                 if process_group_exists(process):
                     reason, grace_s = "main process exited with residual children", 5
@@ -275,9 +281,11 @@ def execute(command, timeout_s, environment):
             return_code, reason, grace_s = 125, "output pipe closed", 5
             break
         matched = next((pattern for pattern in FATAL_PATTERNS if pattern in line), None)
-        if matched:
-            return_code, reason, grace_s = 1, f"fatal engine event: {matched}", 10
-            break
+        if matched and fatal_reason is None:
+            # The traceback comes right after the fatal line. Keep reading for a few
+            # seconds before stopping the process group, or it never reaches the log.
+            fatal_reason = f"fatal engine event: {matched}"
+            drain_until = time.monotonic() + 5
     print(f"SUPERVISOR_STOP reason={reason} pgid={process.pid}", flush=True)
     stop_process(process, grace_s=grace_s)
     if reason.startswith("fatal engine event") and process.returncode not in (None, 0):

@@ -626,7 +626,7 @@ def main():
                          "tasks_failed": [], "task_count": 0, "evidence": 0,
                          "results": [], "errors": [], "warnings": []}
         for name, rc in sorted(task_accuracy_statuses.items()):
-            root = args.batch / name / "acc" / "accuracy"
+            root = args.batch / name / "task_accuracy" / "accuracy"
             if rc != "0":
                 task_accuracy["tasks_failed"].append({
                     "name": name, "rc": rc,

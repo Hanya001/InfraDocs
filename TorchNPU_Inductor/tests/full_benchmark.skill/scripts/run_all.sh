@@ -82,7 +82,7 @@ run_job() {
     bash "$SCRIPTS/common/npu_run.sh" run -n "$tp" -d "$candidates" \
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/task_accuracy/run_task_accuracy.sh" --model "$model" --workspace "$WS" \
-      --results "$BATCH/$name/acc/accuracy" --devices '{devices}' --tp "$tp" \
+      --results "$BATCH/$name/task_accuracy" --devices '{devices}' --tp "$tp" \
       --aisbench-home "$AISBENCH_HOME" --mmlu "$MMLU" --gsm8k "$GSM8K" \
       --tasks "$TASKS" --num-prompts "$TASK_NUM_PROMPTS" "${fixed_data_args[@]+"${fixed_data_args[@]}"}" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/task_accuracy_$name.log"
