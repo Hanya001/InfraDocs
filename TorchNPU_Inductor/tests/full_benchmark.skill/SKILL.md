@@ -1,6 +1,6 @@
 ---
 name: full_benchmark
-description: 在 Ascend 容器里用 tests/benchmark 脚本批量跑 vLLM Ascend 的 default 与 Inductor 性能对比（多模型并行、运行时动态选卡、DeepSeek 阶段与逐 token 正确性、独立的 DeepSeek kernel 级 profiling、汇总报告），含开跑前重建 torch_npu 和核对缓存隔离。When to use: 用户要求跑一批模型的性能测试、Inductor 对比、捕获 1024 批次、cap1024、全量 benchmark、DeepSeek 性能或正确性验证、DeepSeek 慢在哪的 profiling，或提到 full_benchmark、性能批次、多卡并行跑模型时。
+description: 在 Ascend 容器里用 tests/benchmark 脚本批量跑 vLLM Ascend 的 default 与 Inductor 性能对比（在线服务、离线 latency/throughput、多模型并行、运行时动态选卡、DeepSeek 阶段与逐 token 正确性、独立的 DeepSeek kernel 级 profiling、汇总报告），含开跑前重建 torch_npu 和核对缓存隔离。When to use: 用户要求跑一批模型的性能测试、Inductor 对比、离线 latency/throughput、捕获 1024 批次、cap1024、全量 benchmark、DeepSeek 性能或正确性验证、DeepSeek 慢在哪的 profiling，或提到 full_benchmark、性能批次、多卡并行跑模型时。
 ---
 
 # full_benchmark：vLLM Ascend Inductor 性能批次
@@ -45,8 +45,9 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 **运行方式**
 
 - 调度器由一个可跟踪的后台任务直接执行：`bash ./run_all.sh 2>&1 | tee -a "$BATCH/logs/master.log"`（先 `mkdir -p "$BATCH/logs"`）。每个任务的输出经 `tee` 同时写 `logs/<phase>_<名字>.log` 和调度器的标准输出（带任务名前缀），所以任务输出里实时能看到全部日志，`master.log` 是完整副本。不用脱离会话的进程。
-- `PHASE=performance|correctness` 选择阶段，默认 performance。正确性阶段自动调用 `run_correctness.sh`，状态和日志带 `correctness_` 前缀；性能阶段带 `performance_` 前缀，两阶段可以共用同一个 `BATCH`。`JOBS_FILE` 可指定另一份任务清单，用于只跑新增模型、补跑或分批重试；`CORRECTNESS_REPEATS` 控制正确性重复次数。
-- 正确性阶段结束后不调用 DeepSeek；性能阶段仍按 `DEEPSEEK` 决定是否接 DeepSeek。
+- `PHASE=performance|offline_performance|correctness` 选择阶段，默认 performance。离线阶段调用 `run_offline_performance.sh`，每个模型依次执行 default/Inductor 的 latency 和 throughput，结果在 `<模型>/offline/offline_performance/`；正确性阶段调用 `run_correctness.sh`。状态和日志使用对应阶段名前缀，三个阶段可以共用同一个 `BATCH`。`JOBS_FILE` 可指定另一份任务清单，用于只跑新增模型、补跑或分批重试；`ROUNDS` 控制性能和离线测试轮数，`CORRECTNESS_REPEATS` 控制正确性重复次数。
+- 正确性和离线阶段结束后不调用 DeepSeek；在线性能阶段仍按 `DEEPSEEK` 决定是否接 DeepSeek。
+- 离线每轮顺序为 default latency → default throughput → Inductor latency → Inductor throughput。latency 使用输入 32、输出 128、batch 8、预热 5 次、测量 15 次；throughput 使用 ShareGPT 200 条、0 条额外预热。离线阶段不传在线 QPS 或 capture 参数，结果由 runner 自动生成 `SUMMARY.md`。
 - 每 10 分钟一次监控回调（会话内定时任务，`3-59/10 * * * *` 避开整点）：`status.sh` 看已完成任务与 rc、在跑任务与卡、最近 30 分钟新文件数、每卡 HBM，再看后台任务的最新输出。正常时一两句话汇报；`rc≠0` 看该任务日志尾部说明，在跑但 30 分钟没有新文件视为疑似卡死，长时间等不到空卡要说明卡被谁占着；只说明，不自行 kill 或重跑。结束后汇总、拉回结果、出报告，删定时任务。
 - 要停就 `stop.sh`（按进程树直接 SIGKILL，几秒完成）。
 - 结束时确认本任务使用过的卡 HBM 回基线、无残留进程、`/dev/shm` 恢复为进场时的大小。
@@ -77,16 +78,16 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 |---|---|---|
 | `scripts/jobs.txt` | 任务清单，每行 `名字\|权重路径\|tp\|额外参数` | 跑哪些模型在这里改；`#` 开头的行忽略 |
 | `scripts/common.sh` | 路径和开关 | 全部可用环境变量覆盖：`V`、`BATCH`、`SCRIPTS`、`ROUNDS`（2）、`MAX_CARDS`（4）、`DEVICE_SETTLE`（15）、`DEVICE_WAIT`（1800）、`CAPTURE`（默认不设置，使用官方默认捕获尺寸；需要专项实验时可设为 1024）、`CARD_ORDER`（可用卡偏好顺序）、`CORRECTNESS_REPEATS`（1）、`DEEPSEEK`（1） |
-| `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、按 `MAX_CARDS` 限制并发、记录状态和日志；每个任务用 `npu_run.sh` 包住 runner，选卡、等待和占位由 npu_run 负责；performance 结束后按 `DEEPSEEK` 接 DeepSeek，correctness 不接 | `PHASE=performance BATCH=... MAX_CARDS=4 ROUNDS=3 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
+| `scripts/run_all.sh` | 分阶段主调度器：读 `JOBS_FILE`、按 `MAX_CARDS` 限制并发、记录状态和日志；每个任务用 `npu_run.sh` 包住 runner，选卡、等待和占位由 npu_run 负责；支持 performance、offline_performance、correctness，只有 performance 结束后按 `DEEPSEEK` 接 DeepSeek | `PHASE=offline_performance BATCH=... MAX_CARDS=1 ROUNDS=1 bash ./run_all.sh 2>&1 \| tee -a "$BATCH/logs/master.log"` |
 | `scripts/deepseek.sh` | DeepSeek 阶段：动态选卡（默认 4 张）、`/dev/shm` 扩到 512G 并恢复、DP4/EP4 + capture 32 + decode-only 跑 1 轮，可选接正确性 | 可调 `DS_CARDS`(4) `DS_CTX`(40960) `DS_CAPTURE`(32) `DS_SEQS`(16) `DS_BATCHED`(2048) `DS_QPS`(4,16,inf) `DS_CORRECTNESS`(0) |
 | `scripts/deepseek_correctness.sh` | 逐 token 正确性：eager 参照 vs inductor 候选 | 需要 benchmark 副本支持 `--vllm-arg/--correctness-arg/--cudagraph-mode/--max-num-seqs`；用 `--ignore-eos` 强制 1024 token |
 | `scripts/patch_dsv41_inductor.py` | 给 torch 打两处 DeepSeek 必需的补丁，`--check/--apply/--revert` | 不打补丁 Inductor track 在 warmup 必崩；只影响编译路径，default track 不受影响 |
 | `scripts/deepseek_profile.sh` | **单独工具，不在批次里**：两条 track 各起一次服务，`/start_profile` 采固定 decode 窗口，`msprof --export` 后用 `analyze_profile.py` 按 kernel 聚合 | `DS_DEVICES` 不设就自己扫 4 张空闲卡；辅助脚本 `profile_driver.py`、`analyze_profile.py` 只在它内部用 |
-| `scripts/status.sh` | 进度：已完成任务、在跑任务与 tp（`running/`）、主日志尾、两种阶段的运行日志、最近 30 分钟新文件数、NPU 实际用量 | 同时兼容 `performance_`、`correctness_` 和旧的 `perf_` 日志；卡片总容量从设备输出读取，不写死 |
-| `scripts/stop.sh` | 停批次：按脚本名匹配 `run_all.sh`/`run_performance.sh`/`run_correctness.sh`/`npu_run.sh`/`deepseek.sh`（不看路径、不匹配自身），SIGKILL 整棵进程树，清 `running/` 记录，恢复 `/dev/shm`，几秒完成 | 会停容器里所有这样的批次 |
+| `scripts/status.sh` | 进度：已完成任务、在跑任务与 tp（`running/`）、主日志尾、三种阶段的运行日志、最近 30 分钟新文件数、NPU 实际用量 | 同时兼容 `performance_`、`offline_performance_`、`correctness_` 和旧的 `perf_` 日志；卡片总容量从设备输出读取，不写死 |
+| `scripts/stop.sh` | 停批次：按脚本名匹配 `run_all.sh`/`run_performance.sh`/`run_offline_performance.sh`/`run_correctness.sh`/`npu_run.sh`/`deepseek.sh`（不看路径、不匹配自身），SIGKILL 整棵进程树，清 `running/` 记录，恢复 `/dev/shm`，几秒完成 | 会停容器里所有这样的批次 |
 | `scripts/summarize.py` | compare JSON → Markdown + `summary.json` | `--entry NAME=PERF_DIR --rounds N`，有重试结果就用重试目录 |
 | `scripts/make_report_tables.py` | 从 `summary.json` 生成总览、编译复用、与上一批对比、详细表 | 第二个参数是上一批 `summary.json`；本批路径在 `--batch` 下按 `<模型>/perf/performance` 找日志 |
-| `scripts/validate_results.py` | 收尾校验：状态与任务清单、compare 数量、Inductor 证据、捕获设置、缓存路径/状态、请求完整性；同时校验正确性 compare 和证据 | `--batch BATCH --jobs jobs.txt --rounds N [--capture 1024] [--acc NAME=ACC_DIR]`；PASS/PARTIAL/FAIL 分别返回 0/1/2，任务失败与结果不完整分开报告 |
+| `scripts/validate_results.py` | 收尾校验：状态与任务清单、在线/离线 compare、Inductor 证据、缓存路径/状态、请求完整性；同时校验正确性 compare 和证据 | `--phase performance\|offline_performance\|correctness --batch BATCH --jobs jobs.txt --rounds N`；PASS/PARTIAL/FAIL 分别返回 0/1/2，任务失败与结果不完整分开报告 |
 | `scripts/rebuild_torch_npu.sh` | 从当前检出重建并安装 torch_npu | `TORCH_NPU_ARCH`、`--torch` 版本按环境改 |
 
 ## 运行手册
@@ -94,13 +95,13 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 1. 确认容器、工作区、`env.sh`；用 `npu-smi info` 和 `runtime.py check-devices` 确认实际可用设备，设置本批的 `CARD_ORDER`；核对模型路径、数据集、磁盘。
 2. 本地改 `tests/benchmark/`（如有）并提交 InfraDocs，`scp` 到服务器新目录，逐文件比 md5（Windows 的 `md5sum` 输出带 `*`，比对时去掉）。
 3. 核对 torch_npu 版本（见固定规则），需要就重建，之后 `diff` 为 0、`te_smoke.py` 通过再继续。
-4. 改 `jobs.txt`，`scp` 本目录 `scripts/` 到服务器 `scripts/<主题>/`，比 md5，空跑验证：`BATCH=<临时目录> PHASE=performance DRY_RUN=10 bash ./run_all.sh`，再以 `PHASE=correctness` 空跑一次。
+4. 改 `jobs.txt`，`scp` 本目录 `scripts/` 到服务器 `scripts/<主题>/`，比 md5，空跑验证：`BATCH=<临时目录> PHASE=performance DRY_RUN=10 bash ./run_all.sh`，再按本次需要以 `PHASE=offline_performance` 或 `PHASE=correctness` 空跑。
 5. 要跑 DeepSeek 且有 Inductor track：先在容器里执行 `python scripts/patch_dsv41_inductor.py --apply` 并 `--check` 通过；不打补丁时 `deepseek.sh` 会自动只跑 default track。
-6. 启动一个阶段：把 `PHASE`、`BATCH`、`JOBS_FILE`、`ROUNDS`、`MAX_CARDS`、`CAPTURE`、`DEEPSEEK`、`SCRIPTS` 作为环境变量，执行 `mkdir -p "$BATCH/logs" && PHASE=performance bash ./run_all.sh 2>&1 | tee -a "$BATCH/logs/master.log"`。只跑新增或补跑模型时把 `JOBS_FILE` 指向另一份清单；正确性阶段用 `PHASE=correctness`，不会触发 DeepSeek。
+6. 启动一个阶段：把 `PHASE`、`BATCH`、`JOBS_FILE`、`ROUNDS`、`MAX_CARDS`、`CAPTURE`、`DEEPSEEK`、`SCRIPTS` 作为环境变量，执行 `mkdir -p "$BATCH/logs" && PHASE=performance bash ./run_all.sh 2>&1 | tee -a "$BATCH/logs/master.log"`。只跑新增或补跑模型时把 `JOBS_FILE` 指向另一份清单；离线阶段用 `PHASE=offline_performance`，正确性阶段用 `PHASE=correctness`，这两种阶段都不会触发 DeepSeek。
 7. 启动后 1–2 分钟核对 `JOB_LAUNCH` 的卡号、运行中服务的缓存环境变量、`environment.json` 里的 torch-npu 版本。
 8. 开每 10 分钟一次的监控回调（见固定规则）；有截止时间就在会话内设一次性停止任务，到点执行 `stop.sh`。
 9. 每个阶段结束（输出末尾是 `MASTER_END`）后先跑 `validate_results.py`。性能阶段需要 `--rounds`；只有显式设置过 `CAPTURE` 时才传对应的 `--capture`。正确性分散在多个批次时，用可重复的 `--acc NAME=DIR` 合并。PASS=0、PARTIAL=1、FAIL=2；PARTIAL 表示有任务失败但成功条目的产物完整，FAIL 必须先处理，不能进入报告。
-10. 校验通过后：`summarize.py` → `make_report_tables.py` → 写报告；`tar --exclude='*/cache'` 拉回本地；删监控定时任务；确认服务器现场干净。
+10. 在线性能校验通过后执行 `summarize.py` → `make_report_tables.py` → 写报告；离线阶段直接使用每个模型 `offline/offline_performance/SUMMARY.md` 中的延迟、吞吐和加速比表。`tar --exclude='*/cache'` 拉回本地；删监控定时任务；确认服务器现场干净。
 11. 报告发布前再确认：校验器无 ERROR、失败任务逐项列明、阈值外单元有解释、运行卡已释放。要回答"慢在哪"时，另跑 `deepseek_profile.sh`（独立工具，见下一节），结果不进批次报告的性能表。
 
 ### 收尾校验命令
@@ -109,6 +110,11 @@ benchmark 本体脚本以 `doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/` 为
 python scripts/validate_results.py \
   --batch "$BATCH" --jobs "$JOBS_FILE" --rounds "$ROUNDS" \
   --json "$BATCH/validation.json"
+
+# 离线 latency/throughput
+python scripts/validate_results.py \
+  --phase offline_performance --batch "$BATCH" --jobs "$JOBS_FILE" \
+  --rounds "$ROUNDS" --json "$BATCH/offline_validation.json"
 
 # 正确性结果在别的批次目录时，按模型补充；可重复
 python scripts/validate_results.py \

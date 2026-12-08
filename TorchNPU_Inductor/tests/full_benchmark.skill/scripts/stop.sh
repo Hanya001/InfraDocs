@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stop the batch started by run_all.sh: SIGKILL the scheduler's whole process tree, then verify.
 # Processes are matched by script name (run_all.sh / run_performance.sh / run_correctness.sh /
-# npu_run.sh / deepseek.sh) whatever their path; the bracketed patterns never match this script's
+# run_offline_performance.sh / npu_run.sh / deepseek.sh) whatever their path; the bracketed patterns never match this script's
 # own shell.
 # Test servers are killed outright: an aborted measurement needs no graceful shutdown, and waiting
 # only slows this down. This stops every such batch in the container, not just one batch.
@@ -21,7 +21,7 @@ while (( p > 1 )); do
   ancestors="$ancestors$p "
 done
 roots=""
-for pid in $(ps -eo pid=,args= | grep -E "[r]un_all\.sh|[r]un_performance\.sh|[r]un_correctness\.sh|[n]pu_run\.sh|[d]eepseek\.sh" | awk '{print $1}'); do
+for pid in $(ps -eo pid=,args= | grep -E "[r]un_all\.sh|[r]un_performance\.sh|[r]un_offline_performance\.sh|[r]un_correctness\.sh|[n]pu_run\.sh|[d]eepseek\.sh" | awk '{print $1}'); do
   [[ $ancestors == *" $pid "* ]] || roots="$roots $pid"
 done
 roots=${roots# }
@@ -32,7 +32,7 @@ else
   echo "KILLING $(echo $list | wc -w) processes (roots: $(echo $roots | tr '\n' ' '))"
   kill -KILL $list 2>/dev/null
   sleep 3
-  left=$(ps -eo pid=,args= | grep -E "[r]un_performance\.sh|[r]un_correctness\.sh|[n]pu_run\.sh|[h]older\.py|[v]llm\.entrypoints|[E]ngineCore|[s]erver\.py run|[r]untime\.py exec|[v]llm bench serve" | awk '{print $1}' | tr '\n' ' ')
+  left=$(ps -eo pid=,args= | grep -E "[r]un_performance\.sh|[r]un_offline_performance\.sh|[r]un_correctness\.sh|[n]pu_run\.sh|[h]older\.py|[v]llm\.entrypoints|[E]ngineCore|[s]erver\.py run|[r]untime\.py exec|[v]llm bench serve|[v]llm bench latency|[v]llm bench throughput" | awk '{print $1}' | tr '\n' ' ')
   echo "LEFT: ${left:-none}"
 fi
 rm -rf "$BATCH"/running/*

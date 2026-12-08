@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate one benchmark batch without treating expected task failures as missing data.
 
-The scheduler may run performance and correctness phases into the same BATCH.  This
-script validates whichever phase status files are present, plus any correctness
+The scheduler may run online performance, offline performance and correctness phases into the
+same BATCH. This script validates whichever phase status files are present, plus any correctness
 directories passed with --acc.  It separates three outcomes:
 
 * PASS: every task returned 0 and every expected artifact is complete;
@@ -19,9 +19,12 @@ from pathlib import Path
 
 LOADS = ("sharegpt_qps_4", "sharegpt_qps_16", "sharegpt_qps_inf",
          "random_8192_1024", "random_32768_1024")
+OFFLINE_TESTS = ("latency", "throughput")
+OFFLINE_METRICS = {"latency": ("avg_latency", "p99_latency"),
+                   "throughput": ("requests_per_second", "tokens_per_second")}
 TRACKS = ("default", "inductor")
 SPEEDUPS = ("output_throughput_speedup", "tpot_speedup", "ttft_speedup")
-PHASES = ("performance", "correctness")
+PHASES = ("performance", "offline_performance", "correctness")
 
 
 def load(path):
@@ -224,6 +227,85 @@ def validate_performance(batch, name, rounds, capture, errors, warnings):
     return result
 
 
+def offline_evidence_ok(path, errors):
+    if not require_file(path, errors):
+        return False
+    try:
+        inner = load(path)["evidence"]
+    except (KeyError, json.JSONDecodeError) as exc:
+        errors.append(f"{path}: invalid evidence JSON: {exc}")
+        return False
+    ok = (inner.get("has_inductor_evidence") is True
+          and inner.get("backend_in_log") is True
+          and bool(inner.get("artifacts")))
+    if not ok:
+        errors.append(f"{path}: missing Inductor backend log or compile artifacts")
+    return ok
+
+
+def validate_offline_performance(batch, name, rounds, errors, warnings):
+    root = batch / name / "offline" / "offline_performance"
+    result = {"status": "ok", "compare": 0,
+              "expected_compare": rounds * len(OFFLINE_TESTS),
+              "evidence": 0, "latency_iterations": 0, "raw_results": 0}
+    if not root.is_dir():
+        errors.append(f"{name}: missing offline performance directory {root}")
+        result["status"] = "incomplete"
+        return result
+    require_file(root / "SUMMARY.md", errors)
+    for repeat in range(1, rounds + 1):
+        for track in TRACKS:
+            for test in OFFLINE_TESTS:
+                prefix = f"{track}.{test}.repeat{repeat}"
+                require_file(root / f"{prefix}.log", errors)
+                runtime = check_runtime(root / f"{prefix}.runtime.json",
+                                        f"/{name}/offline/cache/{track}", errors, warnings)
+                if runtime and runtime.get("return_code") != 0:
+                    errors.append(f"{name}: {prefix} return_code={runtime.get('return_code')}")
+                if repeat > 1 and track == "inductor" and runtime \
+                        and runtime.get("cache_state") != "warm":
+                    errors.append(f"{name}: round {repeat} Inductor {test} cache_state is "
+                                  f"{runtime.get('cache_state')}, expected warm")
+                raw_path = root / track / f"{test}.repeat{repeat}.json"
+                if require_file(raw_path, errors):
+                    try:
+                        raw = load(raw_path)
+                        if test == "latency":
+                            iterations = raw.get("latencies") or []
+                            if not iterations:
+                                errors.append(f"{raw_path}: empty latencies")
+                            result["latency_iterations"] += len(iterations)
+                            metric_value = raw.get("avg_latency")
+                        else:
+                            metric_value = raw.get("requests_per_second")
+                        if not isinstance(metric_value, (int, float)) or metric_value <= 0:
+                            errors.append(f"{raw_path}: missing positive primary metric")
+                        result["raw_results"] += 1
+                    except json.JSONDecodeError as exc:
+                        errors.append(f"{raw_path}: invalid JSON: {exc}")
+                if track == "inductor" and offline_evidence_ok(
+                        root / f"{prefix}.evidence.json", errors):
+                    result["evidence"] += 1
+        for test in OFFLINE_TESTS:
+            compare_path = root / "compare" / f"{test}.repeat{repeat}.json"
+            if require_file(compare_path, errors):
+                try:
+                    compare = load(compare_path)
+                    metrics = compare["metrics"]
+                    for metric_name in OFFLINE_METRICS[test]:
+                        values = metrics[metric_name]
+                        for key in ("reference", "candidate", "speedup"):
+                            value = values[key]
+                            if not isinstance(value, (int, float)) or value <= 0:
+                                raise ValueError(f"{metric_name}.{key}={value}")
+                    result["compare"] += 1
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    errors.append(f"{compare_path}: incomplete compare JSON: {exc}")
+    if errors:
+        result["status"] = "incomplete"
+    return result
+
+
 def validate_correctness(root, name, prompts, errors, warnings):
     compare_path = root / "compare.json"
     evidence_path = root / "inductor_evidence.json"
@@ -280,14 +362,14 @@ def main():
     parser.add_argument("--batch", type=Path, required=True)
     parser.add_argument("--jobs", type=Path, help="job list (default: BATCH/jobs.txt)")
     parser.add_argument("--rounds", type=int, required=True,
-                        help="default/Inductor rounds expected per performance task")
+                        help="default/Inductor rounds expected per benchmark task")
     parser.add_argument("--capture", type=int, help="required max cudagraph capture size")
     parser.add_argument("--prompts", type=int, default=8,
                         help="fixed prompts expected per correctness task (default: 8)")
     parser.add_argument("--acc", action="append", default=[],
                         help="correctness directory NAME=DIR; repeatable")
-    parser.add_argument("--phase", choices=("auto", "performance", "correctness", "both"),
-                        default="auto")
+    parser.add_argument("--phase", choices=("auto", "performance", "offline_performance",
+                                            "correctness", "both"), default="auto")
     parser.add_argument("--json", type=Path, help="write machine-readable validation JSON")
     parser.add_argument("--quiet", action="store_true", help="only print the status lines")
     args = parser.parse_args()
@@ -305,26 +387,36 @@ def main():
     warnings = []
 
     perf_requested = args.phase in ("auto", "performance", "both")
+    offline_requested = args.phase in ("auto", "offline_performance")
     corr_requested = args.phase in ("auto", "correctness", "both")
     perf_statuses, perf_duplicates = read_statuses(args.batch, "performance") \
         if perf_requested else ({}, [])
+    offline_statuses, offline_duplicates = read_statuses(args.batch, "offline_performance") \
+        if offline_requested else ({}, [])
     corr_statuses, corr_duplicates = read_statuses(args.batch, "correctness") \
         if corr_requested else ({}, [])
-    if perf_duplicates or corr_duplicates:
-        errors.append(f"duplicate status names: {sorted(set(perf_duplicates + corr_duplicates))}")
+    duplicates = perf_duplicates + offline_duplicates + corr_duplicates
+    if duplicates:
+        errors.append(f"duplicate status names: {sorted(set(duplicates))}")
     # --jobs may narrow a batch to a subset for a re-run; statuses outside that
     # subset belong to other tasks and are intentionally ignored.
     perf_statuses = {k: v for k, v in perf_statuses.items() if k in names}
+    offline_statuses = {k: v for k, v in offline_statuses.items() if k in names}
     corr_statuses = {k: v for k, v in corr_statuses.items() if k in names}
-    for phase, statuses in (("performance", perf_statuses), ("correctness", corr_statuses)):
+    for phase, statuses in (("performance", perf_statuses),
+                            ("offline_performance", offline_statuses),
+                            ("correctness", corr_statuses)):
         missing = set(names) - set(statuses)
         if statuses and missing:
             errors.append(f"{phase}: missing status for {sorted(missing)}")
 
     execute_perf = perf_requested and (bool(perf_statuses) or args.phase in ("performance", "both"))
+    execute_offline = offline_requested and (bool(offline_statuses) or args.phase == "offline_performance")
     execute_corr = corr_requested
     if args.phase == "performance" and not perf_statuses:
         errors.append("performance: no performance status files")
+    if args.phase == "offline_performance" and not offline_statuses:
+        errors.append("offline_performance: no offline performance status files")
     if args.phase == "correctness" and not corr_statuses and not args.acc:
         errors.append("correctness: no correctness status files or --acc directories")
 
@@ -364,6 +456,36 @@ def main():
             performance["outside_threshold"].extend(
                 {"name": name, **row} for row in result["outside_threshold"])
 
+    offline_performance = None
+    if execute_offline:
+        offline_performance = {"tasks_total": len(offline_statuses), "tasks_ok": 0,
+                               "tasks_failed": [], "compare": 0, "expected_compare": 0,
+                               "evidence": 0, "expected_evidence": 0,
+                               "latency_iterations": 0, "raw_results": 0,
+                               "errors": [], "warnings": []}
+        for name, rc in sorted(offline_statuses.items()):
+            if rc != "0":
+                root = args.batch / name / "offline" / "offline_performance"
+                offline_performance["tasks_failed"].append({
+                    "name": name, "rc": rc,
+                    "compare": len(list((root / "compare").glob("*.json")))
+                    if (root / "compare").is_dir() else 0,
+                    "has_log": (args.batch / "logs" / f"offline_performance_{name}.log").is_file(),
+                })
+                continue
+            offline_performance["tasks_ok"] += 1
+            local_errors = []
+            result = validate_offline_performance(args.batch, name, args.rounds,
+                                                  local_errors, offline_performance["warnings"])
+            errors.extend(local_errors)
+            offline_performance["errors"].extend(local_errors)
+            offline_performance["compare"] += result["compare"]
+            offline_performance["expected_compare"] += result["expected_compare"]
+            offline_performance["evidence"] += result["evidence"]
+            offline_performance["expected_evidence"] += args.rounds * len(OFFLINE_TESTS)
+            offline_performance["latency_iterations"] += result["latency_iterations"]
+            offline_performance["raw_results"] += result["raw_results"]
+
     correctness = None
     paths = acc_paths(args.batch, jobs, args.acc, args.phase) if execute_corr else {}
     if execute_corr and (paths or corr_statuses):
@@ -398,13 +520,16 @@ def main():
                                                     "reason": "incomplete compare"})
             correctness["results"].append({"name": name, "runner_rc": rc, **result})
 
-    if performance is None and correctness is None:
-        errors.append("no performance statuses or correctness results found")
+    if performance is None and offline_performance is None and correctness is None:
+        errors.append("no performance, offline performance or correctness results found")
 
     failed_tasks = []
     if performance:
         failed_tasks.extend({"phase": "performance", **item}
                             for item in performance["tasks_failed"])
+    if offline_performance:
+        failed_tasks.extend({"phase": "offline_performance", **item}
+                            for item in offline_performance["tasks_failed"])
     if correctness:
         failed_tasks.extend({"phase": "correctness", **item}
                             for item in correctness["tasks_failed"])
@@ -421,8 +546,9 @@ def main():
 
     payload = {"batch": str(args.batch), "jobs": str(jobs_path), "rounds": args.rounds,
                "capture": args.capture, "overall": overall,
-               "performance": performance, "correctness": correctness,
-               "failed_tasks": failed_tasks, "errors": errors, "warnings": warnings}
+               "performance": performance, "offline_performance": offline_performance,
+               "correctness": correctness, "failed_tasks": failed_tasks,
+               "errors": errors, "warnings": warnings}
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
@@ -437,6 +563,14 @@ def main():
               f"request_groups={performance['request_groups']} "
               f"requests={performance['completed_requests']} "
               f"outside_threshold={len(performance['outside_threshold'])}")
+    if offline_performance:
+        print(f"OFFLINE_PERFORMANCE tasks={offline_performance['tasks_ok']}/"
+              f"{offline_performance['tasks_total']} ok "
+              f"failed={len(offline_performance['tasks_failed'])} "
+              f"compare={offline_performance['compare']}/{offline_performance['expected_compare']} "
+              f"evidence={offline_performance['evidence']}/{offline_performance['expected_evidence']} "
+              f"latency_iterations={offline_performance['latency_iterations']} "
+              f"raw_results={offline_performance['raw_results']}")
     if correctness:
         print(f"CORRECTNESS valid={correctness['tasks_valid']}/{correctness['tasks_total']} "
               f"failed={len(correctness['tasks_failed'])} "

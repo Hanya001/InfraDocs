@@ -6,12 +6,14 @@ set -uo pipefail
 ORCH=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$ORCH/common.sh"
 PHASE=${PHASE:-performance}
-[[ $PHASE == performance || $PHASE == correctness ]] || {
-  echo "Invalid PHASE=$PHASE (expected performance or correctness)" >&2
+[[ $PHASE == performance || $PHASE == correctness || $PHASE == offline_performance ]] || {
+  echo "Invalid PHASE=$PHASE (expected performance, correctness or offline_performance)" >&2
   exit 2
 }
 if [[ $PHASE == performance ]]; then
   RUNNER=run_performance.sh
+elif [[ $PHASE == offline_performance ]]; then
+  RUNNER=run_offline_performance.sh
 else
   RUNNER=run_correctness.sh
 fi
@@ -66,6 +68,14 @@ run_job() {
       --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
       "${capture_args[@]}" --repeats "$ROUNDS" "${extra_args[@]}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/performance_$name.log"
+    rc=${PIPESTATUS[0]}
+  elif [[ $PHASE == offline_performance ]]; then
+    bash "$SCRIPTS/npu_run.sh" run -n "$tp" -d "$candidates" \
+      -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
+      bash "$SCRIPTS/run_offline_performance.sh" --model "$model" --workspace "$WS" \
+      --results "$BATCH/$name/offline" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
+      --tests latency,throughput --repeats "$ROUNDS" "${extra_args[@]}" \
+      2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/offline_performance_$name.log"
     rc=${PIPESTATUS[0]}
   else
     bash "$SCRIPTS/npu_run.sh" run -n "$tp" -d "$candidates" \
