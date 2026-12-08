@@ -17,6 +17,8 @@ def metric(data, name):
 def run(args, parser):
     if args.out.exists():
         parser.error(f"output already exists: {args.out}")
+    if args.inductor_emulate_precision_casts and args.track != "inductor":
+        parser.error("--inductor-emulate-precision-casts is only valid with --track inductor")
     if args.tp < 1:
         parser.error("--tp must be positive")
     if args.benchmark == "throughput" and not args.dataset_path:
@@ -45,7 +47,10 @@ def run(args, parser):
                         "--num-warmups", str(args.num_warmups),
                         "--backend", "vllm", "--output-json", str(args.out)])
     if args.track == "inductor":
-        command.extend(["--compilation-config", json.dumps({"backend": "inductor"}, separators=(",", ":"))])
+        compilation = {"backend": "inductor"}
+        if args.inductor_emulate_precision_casts:
+            compilation["inductor_compile_config"] = {"emulate_precision_casts": True}
+        command.extend(["--compilation-config", json.dumps(compilation, separators=(",", ":"))])
     extra = list(args.vllm_args)
     if extra and extra[0] == "--":
         extra = extra[1:]
@@ -105,6 +110,7 @@ def main():
     run_parser = subparsers.add_parser("run", help="Run one offline benchmark.")
     run_parser.add_argument("--benchmark", choices=("latency", "throughput"), required=True)
     run_parser.add_argument("--track", choices=("default", "inductor"), required=True)
+    run_parser.add_argument("--inductor-emulate-precision-casts", action="store_true")
     run_parser.add_argument("--model", required=True)
     run_parser.add_argument("--out", type=Path, required=True)
     run_parser.add_argument("--tp", type=int, default=1)

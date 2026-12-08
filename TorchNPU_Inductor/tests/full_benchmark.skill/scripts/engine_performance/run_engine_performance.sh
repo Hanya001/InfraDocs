@@ -12,6 +12,8 @@ Options:
   --sharegpt PATH ShareGPT JSON path; required for throughput
   --tests LIST    Comma-separated latency,throughput (default: both)
   --repeats N     Number of default/Inductor rounds (default: 3)
+  --inductor-emulate-precision-casts
+                   Preserve intermediate BF16/FP16 casts on the Inductor track only.
   --load-format NAME  Override model weight loading format, for example dummy
   --enable-expert-parallel  Enable expert parallel
   --quantization NAME  Override quantization method
@@ -35,6 +37,7 @@ SHAREGPT=
 TESTS="latency throughput"
 REPEATS=3
 TIMEOUT=21600
+INDUCTOR_EMULATE_PRECISION_CASTS=0
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -47,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     --sharegpt) SHAREGPT=$2; shift 2 ;;
     --tests) TESTS=${2//,/ }; shift 2 ;;
     --repeats) REPEATS=$2; shift 2 ;;
+    --inductor-emulate-precision-casts) INDUCTOR_EMULATE_PRECISION_CASTS=1; shift ;;
     --load-format) EXTRA_ARGS+=(--load-format "$2"); shift 2 ;;
     --enable-expert-parallel) EXTRA_ARGS+=(--enable-expert-parallel); shift ;;
     --quantization) EXTRA_ARGS+=(--quantization "$2"); shift 2 ;;
@@ -90,16 +94,19 @@ run_one() {
   local track=$1 test=$2 round=$3
   local output=$ROOT/offline_performance/$track/$test.repeat$round.json
   local prefix=$ROOT/offline_performance/$track.$test.repeat$round
-  local dataset_args=()
+  local dataset_args=() track_args=()
   if [[ $test == throughput ]]; then
     dataset_args=(--dataset-path "$SHAREGPT")
+  fi
+  if [[ $track == inductor && $INDUCTOR_EMULATE_PRECISION_CASTS -eq 1 ]]; then
+    track_args=(--inductor-emulate-precision-casts)
   fi
   "$PYTHON" "$SCRIPTS/../common/runtime.py" exec --workspace "$WORKSPACE" \
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/engine_performance.py" run --benchmark "$test" --track "$track" \
     --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]+"${dataset_args[@]}"}" \
-    -- "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" 2>&1 | tee "$prefix.log"
+    "${track_args[@]+"${track_args[@]}"}" -- "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" 2>&1 | tee "$prefix.log"
   if [[ $track == inductor ]]; then
     "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$prefix.log" \
       --cache-dir "$CACHE_ROOT/inductor" --out "$prefix.evidence.json"

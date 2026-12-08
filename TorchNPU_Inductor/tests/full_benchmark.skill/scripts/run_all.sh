@@ -44,10 +44,11 @@ USED_TP=0
 
 run_job() {
   local name=$1 model=$2 tp=$3 extra=$4 candidates=$5 rc
-  local -a extra_args=() capture_args=() fixed_data_args=()
+  local -a extra_args=() capture_args=() fixed_data_args=() emulate_args=()
   [[ -n $extra ]] && read -r -a extra_args <<< "$extra"
   [[ -n $CAPTURE ]] && capture_args=(--capture-size "$CAPTURE")
   [[ -n $FIXED_DATA_ROOT ]] && fixed_data_args=(--fixed-data-root "$FIXED_DATA_ROOT")
+  [[ ${INDUCTOR_EMULATE_PRECISION_CASTS:-0} == 1 ]] && emulate_args=(--inductor-emulate-precision-casts)
   log "JOB_START phase=$PHASE name=$name model=$model tp=$tp candidates=$candidates"
   if [[ -n ${DRY_RUN:-} ]]; then
     sleep "$DRY_RUN"
@@ -58,7 +59,7 @@ run_job() {
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/serving_performance/run_serving_performance.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
-      "${capture_args[@]+"${capture_args[@]}"}" --repeats "$ROUNDS" "${extra_args[@]+"${extra_args[@]}"}" \
+      "${capture_args[@]+"${capture_args[@]}"}" --repeats "$ROUNDS" "${emulate_args[@]+"${emulate_args[@]}"}" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/serving_performance_$name.log"
     rc=${PIPESTATUS[0]}
   elif [[ $PHASE == engine_performance ]]; then
@@ -66,7 +67,7 @@ run_job() {
       -s "$DEVICE_SETTLE" -w "$DEVICE_WAIT" -t 0 -- \
       bash "$SCRIPTS/engine_performance/run_engine_performance.sh" --model "$model" --workspace "$WS" \
       --results "$BATCH/$name/offline" --sharegpt "$SHAREGPT" --devices '{devices}' --tp "$tp" \
-      --tests latency,throughput --repeats "$ROUNDS" "${extra_args[@]+"${extra_args[@]}"}" \
+      --tests latency,throughput --repeats "$ROUNDS" "${emulate_args[@]+"${emulate_args[@]}"}" "${extra_args[@]+"${extra_args[@]}"}" \
       2>&1 | sed -u "s|^|[$name] |" | tee -a "$BATCH/logs/engine_performance_$name.log"
     rc=${PIPESTATUS[0]}
   elif [[ $PHASE == precision ]]; then
