@@ -20,7 +20,7 @@ Options:
   --mtp          Enable MTP speculative decoding
   --mtp-tokens N Number of speculative tokens (default: 1)
   --max-model-len N  Override maximum model context length
-  --max-num-seqs N  Override maximum number of sequences per iteration (default: 32)
+  --max-num-seqs N  Override maximum number of sequences per iteration (default: 128)
   --cudagraph-mode MODE  Graph capture mode for both tracks, e.g. FULL_DECODE_ONLY
                    (default: leave vLLM's choice). Only valid for default/inductor.
   --inductor-emulate-precision-casts
@@ -55,7 +55,7 @@ CACHE_ROOT=
 PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 VLLM_ARGS=()
-MAX_NUM_SEQS=()
+MAX_NUM_SEQS=(--max-num-seqs 128)
 CUDAGRAPH_MODE=
 INDUCTOR_EMULATE_PRECISION_CASTS=0
 TRACKS="default inductor"
