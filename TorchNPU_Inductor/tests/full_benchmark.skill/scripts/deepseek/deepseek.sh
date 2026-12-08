@@ -6,7 +6,7 @@
 # track completed; the next attempt only starts when the default track itself failed to run.
 set -uo pipefail
 ORCH=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-source "$ORCH/common.sh"
+source "$ORCH/../common/common.sh"
 if [[ -n ${DRY_RUN:-} ]]; then log "DRY_RUN deepseek stage skipped"; exit 0; fi
 mkdir -p "$BATCH/logs" "$BATCH/status"
 
@@ -20,7 +20,7 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 log "DEEPSEEK_STAGE_START"
 idle=0
 for _ in $(seq 1 30); do
-  if python "$SCRIPTS/runtime.py" check-devices --devices "$DS_DEVICES" >/dev/null 2>&1; then idle=1; break; fi
+  if python "$SCRIPTS/common/runtime.py" check-devices --devices "$DS_DEVICES" >/dev/null 2>&1; then idle=1; break; fi
   sleep 20
 done
 if (( ! idle )); then
@@ -50,18 +50,18 @@ run_attempt() {
   local -a kv_args=()
   [[ -n $kv ]] && kv_args=(--kv-cache-dtype "$kv")
   log "DEEPSEEK_ATTEMPT_START name=$name kv=${kv:-bf16} extra=$*"
-  bash "$SCRIPTS/run_performance.sh" --model "$DS_MODEL" --workspace "$WS" \
+  bash "$SCRIPTS/serving_performance/run_serving_performance.sh" --model "$DS_MODEL" --workspace "$WS" \
     --results "$BATCH/$name/perf" --sharegpt "$SHAREGPT" \
     --devices "$DS_DEVICES" --tp 1 --dp 8 --enable-expert-parallel \
     --quantization deepseek_v4_fp8 --tokenizer-mode deepseek_v41 --trust-remote-code \
-    --capture-size "$CAPTURE" --repeats 1 --timeout 14400 \
+    --capture-size "${CAPTURE:-1024}" --repeats 1 --timeout 14400 \
     --max-num-seqs 64 --gpu-memory-utilization 0.9 \
     --additional-config '{"multistream_overlap_shared_expert":true,"combine_quant_mode":4}' \
     --vllm-arg --block-size --vllm-arg 128 \
     --vllm-arg --max-num-batched-tokens --vllm-arg 4096 \
     --vllm-arg --engram-config --vllm-arg '{"cpu_offload":true,"dp_shared_memory":true}' \
     --vllm-arg --no-swa-bounded-replay \
-    "${kv_args[@]}" "$@" \
+    "${kv_args[@]+"${kv_args[@]}"}" "$@" \
     > "$BATCH/logs/perf_$name.log" 2>&1
   local rc=$?
   echo "$rc" > "$BATCH/status/perf_$name.status"
