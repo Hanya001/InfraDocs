@@ -25,12 +25,14 @@ if pgrep -f "$RUNNER.*$BATCH" >/dev/null; then
   exit 1
 fi
 rm -rf "$BATCH"/running/*
-cp "$ORCH/run_all.sh" "$ORCH/jobs.txt" "$ORCH/common/"*.sh "$ORCH/report/"*.py "$BATCH/" 2>/dev/null
+cp "$ORCH/run_all.sh" "$ORCH/common/"*.sh "$ORCH/report/"*.py "$BATCH/" 2>/dev/null
 (cd "$SCRIPTS" && find . -type f -print0 | sort -z | xargs -0 md5sum --) > "$BATCH/benchmark_scripts_md5.txt"
 
 # Jobs come from JOBS_FILE (default: jobs.txt next to this script), one
 # "name|model|tp|extra" per line; blank lines and #-comments are ignored.
 JOBS_FILE=${JOBS_FILE:-$ORCH/jobs.txt}
+# The batch keeps the list actually used, because validate_results.py reads BATCH/jobs.txt.
+cp "$JOBS_FILE" "$BATCH/jobs.txt"
 JOBS=()
 while IFS= read -r line; do
   [[ -z $line || $line == \#* ]] && continue
