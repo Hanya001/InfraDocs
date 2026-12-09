@@ -481,6 +481,7 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
             x, y, prefill_tolerance, decode_tolerance, position_limit=3
         )
         differences = []
+        chosen_differences = []
         overlaps = []
         if x.get("logprobs") and y.get("logprobs"):
             for position in range(first):
@@ -490,11 +491,18 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
                 common = set(a) & set(b)
                 differences.extend(abs(a[token] - b[token]) for token in common)
                 overlaps.append(len(common) / min(len(a), len(b)))
+                # What pr_rule_failure compares: the logprob each side gave the token it chose.
+                token = x["token_ids"][position]
+                if token in a and token in b:
+                    chosen_differences.append(abs(a[token] - b[token]))
         logprob_rows.append({
             "idx": x["idx"], "positions_before_first_diff": first,
             "common_candidate_values": len(differences),
             "mean_abs_logprob_diff": sum(differences) / len(differences) if differences else None,
             "max_abs_logprob_diff": max(differences) if differences else None,
+            "mean_abs_chosen_logprob_diff": (sum(chosen_differences) / len(chosen_differences)
+                                             if chosen_differences else None),
+            "max_abs_chosen_logprob_diff": max(chosen_differences) if chosen_differences else None,
             "mean_topk_overlap": sum(overlaps) / len(overlaps) if overlaps else None,
             "pr_failure": pr_failure,
             "pr_3token_failure": pr_3token_failure})
@@ -502,11 +510,18 @@ def compare_generations(reference, candidate, prefill_tolerance=PREFILL_LOGPROB_
                   if row["mean_abs_logprob_diff"] is not None]
     max_diffs = [row["max_abs_logprob_diff"] for row in logprob_rows
                  if row["max_abs_logprob_diff"] is not None]
+    chosen_means = [row["mean_abs_chosen_logprob_diff"] for row in logprob_rows
+                    if row["mean_abs_chosen_logprob_diff"] is not None]
+    chosen_maxes = [row["max_abs_chosen_logprob_diff"] for row in logprob_rows
+                    if row["max_abs_chosen_logprob_diff"] is not None]
     overlaps = [row["mean_topk_overlap"] for row in logprob_rows if row["mean_topk_overlap"] is not None]
     summary = {"prompts": len(logprob_rows),
                "common_candidate_values": sum(row["common_candidate_values"] for row in logprob_rows),
                "mean_abs_logprob_diff": sum(mean_diffs) / len(mean_diffs) if mean_diffs else None,
                "max_abs_logprob_diff": max(max_diffs) if max_diffs else None,
+               "mean_abs_chosen_logprob_diff": (sum(chosen_means) / len(chosen_means)
+                                                if chosen_means else None),
+               "max_abs_chosen_logprob_diff": max(chosen_maxes) if chosen_maxes else None,
                "mean_topk_overlap": sum(overlaps) / len(overlaps) if overlaps else None}
     within = all(row["pr_failure"] is None for row in logprob_rows)
     pr_3token_passed_prompts = sum(

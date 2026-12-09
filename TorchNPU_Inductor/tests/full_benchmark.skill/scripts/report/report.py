@@ -215,14 +215,20 @@ def precision(name, root):
               "logprob_within_tolerance": compare["logprob_within_tolerance"],
               "logprob_summary": compare["logprob_summary"],
               "logprob_tolerance": compare["logprob_tolerance"], "prompts": [], "tracks": {}}
-    first_diff = {item["idx"]: item["first_diff_pos"] for item in compare.get("diff_details", [])}
+    first_diff = {item["idx"]: item for item in compare.get("diff_details", [])}
     for item in compare["logprob_by_prompt"]:
+        # At the first divergence: how far apart the two sides rate the token eager chose.
+        side = (first_diff.get(item["idx"]) or {}).get("divergence", {}).get("reference") or {}
+        cross = side.get("logprob_in_other_topk")
+        divergence_diff = (abs(side["logprob"] - cross)
+                           if cross is not None and side.get("logprob") is not None else None)
         result["prompts"].append({
-            "idx": item["idx"], "first_diff_pos": first_diff.get(item["idx"]),
+            "idx": item["idx"], "first_diff_pos": (first_diff.get(item["idx"]) or {}).get("first_diff_pos"),
+            "divergence_logprob_diff": divergence_diff,
             "pr_failure": item.get("pr_failure"),
             "pr_3token_failure": item.get("pr_3token_failure"),
-            "mean_abs_logprob_diff": item.get("mean_abs_logprob_diff"),
-            "max_abs_logprob_diff": item.get("max_abs_logprob_diff")})
+            "mean_abs_chosen_logprob_diff": item.get("mean_abs_chosen_logprob_diff"),
+            "max_abs_chosen_logprob_diff": item.get("max_abs_chosen_logprob_diff")})
     for track in ("eager", "inductor"):
         run = optional(root / track / "run_config.json")
         runtime = optional(root / f"{track}.runtime.json")
@@ -238,50 +244,77 @@ def precision(name, root):
 
 
 def describe_failure(failure):
+    """One table cell: what failed, at which token position (counted from 0), and by how much."""
     if failure is None:
         return "通过"
     reason = failure["reason"]
     position = failure.get("position")
-    detail = ""
-    if reason.endswith("token_mismatch") and "reference_token" in failure:
-        detail = f"（eager {failure['reference_token']} → Inductor {failure['candidate_token']}）"
-    elif "logprob_diff" in failure:
-        detail = f"（差值 {failure['logprob_diff']:.6f}）"
-    return f"`{reason}`@{position}{detail}" if position is not None else f"`{reason}`{detail}"
+    where = f"位置 {position}：" if position is not None else ""
+    if reason == "prefill_token_mismatch":
+        return f"{where}第一个 token 不同（eager {failure['reference_token']}，Inductor {failure['candidate_token']}）"
+    if reason == "decode_token_not_in_candidate_topk":
+        return f"{where}eager 的 token {failure['reference_token']} 不在 Inductor 的前 {failure['decode_topk']} 个候选里"
+    if reason in ("prefill_logprob_mismatch", "decode_logprob_mismatch"):
+        return f"{where}logprob 差 {failure['logprob_diff']:.4f}（容差 {failure['tolerance']}）"
+    if reason == "token_length_mismatch":
+        return f"输出长度不同（eager {failure['len_reference']}，Inductor {failure['len_candidate']}）"
+    if reason == "insufficient_tokens":
+        return (f"token 不足 {failure['position_limit']} 个"
+                f"（eager {failure['len_reference']}，Inductor {failure['len_candidate']}）")
+    if reason == "missing_logprobs":
+        return "缺少 logprob"
+    if reason == "missing_chosen_token_logprob":
+        return f"{where}缺少所选 token 的 logprob"
+    return f"{where}{reason}"
 
 
-def render_precision_summary(precisions):
-    """One row per model; each pass count is the number of prompts passed out of all prompts."""
+def diff_cell(mean, maximum):
+    return "—" if mean is None else f"{mean:.4f} / {maximum:.4f}"
+
+
+def precision_table(data):
+    """One row per prompt with the pass/fail and the error values; the last row covers all prompts."""
+    total = data["n_prompts"]
+    pr_3token = data["pr_3token_passed_prompts"]
+    pr_3token_text = "—" if pr_3token is None else f"{pr_3token}/{total}"
+    summary = data["logprob_summary"]
+    lines = ["| prompt | 类型 | token 完全一致 | 首次分叉位置（从 0 计） | PR 前 3 token | 全序列 logprob 规则 "
+             "| 所选 token 的 logprob 绝对差（平均 / 最大） |",
+             "|---:|---|---|---:|---|---|---:|"]
+    for prompt in data["prompts"]:
+        first = prompt["first_diff_pos"]
+        first_text = "—"
+        if first is not None:
+            gap = prompt.get("divergence_logprob_diff")
+            first_text = f"{first}" if gap is None else f"{first}（该位置 logprob 差 {gap:.4f}）"
+        lines.append(f"| p{prompt['idx']} | {'短' if prompt['idx'] < 4 else '长'} | {'否' if first is not None else '是'} "
+                     f"| {first_text} | {describe_failure(prompt['pr_3token_failure'])} "
+                     f"| {describe_failure(prompt['pr_failure'])} "
+                     f"| {diff_cell(prompt.get('mean_abs_chosen_logprob_diff'), prompt.get('max_abs_chosen_logprob_diff'))} |")
+    full_passed = sum(prompt["pr_failure"] is None for prompt in data["prompts"])
+    lines.append(f"| 全部 prompt | {total} 条 | {data['token_identical']}/{total} | — | {pr_3token_text} "
+                 f"| {full_passed}/{total} "
+                 f"| {diff_cell(summary.get('mean_abs_chosen_logprob_diff'), summary.get('max_abs_chosen_logprob_diff'))} |")
+    return lines
+
+
+def render_precision_intro(precisions):
     if not precisions:
         return []
     tolerance = precisions[0]["logprob_tolerance"]
-    lines = ["## 精度（固定输入）", "",
-             "三个通过数都是“通过的 prompt 数 / 总数”，三列的判定不同：", "",
-             "- **token 完全一致**：eager 与 Inductor 生成的 token 序列逐个相同，不看 logprob 数值。",
-             f"- **PR 前 3 token 通过**：只看前 3 个位置。第 1 个 token 必须相同，且 logprob 绝对差不超过 "
-             f"{tolerance['prefill_abs_logprob_diff_max']}；后两个位置 token 可以不同，但 eager 的 token 必须在 "
-             f"Inductor 的 Top-{tolerance['decode_topk']} 候选里，且它的 logprob 绝对差不超过 "
-             f"{tolerance['decode_abs_logprob_diff_max']}。",
-             "- **全序列 logprob 规则通过**：同一套判定检查全部位置，并且两边输出的 token 数相同。",
-             "- **分叉前 logprob 绝对差**：两条路径首次选出不同 token 之前，各位置上共同候选 token 的 logprob 绝对差。", "",
-             "| 模型 | prompt 数 | token 完全一致 | PR 前 3 token 通过 | 全序列 logprob 规则通过 "
-             "| 分叉前 logprob 绝对差（平均 / 最大） | Inductor 路径（日志核查） |",
-             "|---|---:|---:|---:|---:|---:|---|"]
-    for data in precisions:
-        summary = data["logprob_summary"]
-        total = data["n_prompts"]
-        pr_3token = data["pr_3token_passed_prompts"]
-        pr_3token_text = "—" if pr_3token is None else f"{pr_3token}/{total}"
-        lines.append(
-            f"| {data['name']} | {total} | {data['token_identical']}/{total} | {pr_3token_text} "
-            f"| {sum(p['pr_failure'] is None for p in data['prompts'])}/{total} "
-            f"| {num(summary['mean_abs_logprob_diff'], 6)} / {num(summary['max_abs_logprob_diff'], 6)} "
-            f"| {path_verdict(data['evidence'])[0]} |")
-    return lines + [""]
+    return ["## 精度（固定输入）", "",
+            "token 完全一致要求 eager 与 Inductor 生成的 token 序列逐个相同。PR 前 3 token 和全序列 logprob 规则用同一套判定："
+            f"第一个 token 必须相同，且 logprob 绝对差不超过 {tolerance['prefill_abs_logprob_diff_max']}；"
+            f"之后的位置 token 可以不同，但 eager 的 token 必须在 Inductor 的前 {tolerance['decode_topk']} 个候选里，"
+            f"且它的 logprob 绝对差不超过 {tolerance['decode_abs_logprob_diff_max']}。"
+            "前者只看前 3 个位置，后者检查全部位置，并要求两边输出的 token 数相同。", "",
+            "所选 token 的 logprob 绝对差：分叉之前各位置上，两条路径给同一个所选 token 的 logprob 的绝对差，"
+            f"可以和 decode 位置的容差 {tolerance['decode_abs_logprob_diff_max']} 对照。"
+            "首次分叉位置后括号里的数，是该位置上 eager 所选 token 在两条路径上的 logprob 差。", ""]
 
 
 def render_precision(data):
-    lines = [f"### {data['name']}：精度明细", ""]
+    lines = [f"### {data['name']}", ""] + precision_table(data) + [""]
     for track in ("eager", "inductor"):
         info = data["tracks"][track]
         actual = info["actual_compilation_config"] or {}
@@ -292,13 +325,6 @@ def render_precision(data):
     verdict, detail = path_verdict(data["evidence"])
     lines.append(f"- Inductor 路径（日志核查）：{verdict}；{detail}；"
                  f"编译产物 {len((data['evidence'] or {}).get('artifacts', []))} 个。")
-    lines += ["", "| prompt | 输入类型 | 首次分叉位置 | PR 前 3 token | 全序列首个失败规则 |",
-              "|---:|---|---:|---|---|"]
-    for prompt in data["prompts"]:
-        first = prompt["first_diff_pos"]
-        lines.append(f"| p{prompt['idx']} | {'短' if prompt['idx'] < 4 else '长'} | "
-                     f"{'—' if first is None else first} | {describe_failure(prompt['pr_3token_failure'])} "
-                     f"| {describe_failure(prompt['pr_failure'])} |")
     return lines
 
 
@@ -504,11 +530,18 @@ def main():
         lines = ["# 测试结果汇总", "", "本表只汇总命令行明确指定的文件，不代表未列出的测试已通过。", "",
                  "| 类型 | 结果文件 | 摘要 |", "|---|---|---|"]
         performance_groups = {}
+        details = []
         for path in args.inputs:
             data = load(path)
             lines.append(describe(data, path))
             add_performance_statistics(data, path, performance_groups)
+            if data.get("comparison_type") == "generation":
+                detail = precision(path.parent.name, path.parent)
+                if detail:
+                    details.append(detail)
         lines.extend(performance_statistics(performance_groups))
+        for detail in details:
+            lines += ["", f"### {detail['name']}：逐条 prompt"] + precision_table(detail)
         write_output("\n".join(lines) + "\n", args.out)
         return
 
@@ -537,7 +570,7 @@ def main():
 
     runs = path_runs(performances, precisions, args.batch)
     lines = render_path_checks(runs)
-    lines += render_precision_summary(precisions)
+    lines += render_precision_intro(precisions)
     for data in precisions:
         lines += render_precision(data) + [""]
     lines += render_engine(engine_results)
