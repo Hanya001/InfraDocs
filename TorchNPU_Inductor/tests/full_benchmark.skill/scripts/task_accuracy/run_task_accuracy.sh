@@ -28,7 +28,8 @@ Options:
   --kv-cache-dtype TYPE  Override KV Cache dtype, for example int8
   --tokenizer-mode MODE  Override tokenizer mode
   --max-model-len N  Override maximum model context length
-  --max-num-seqs N  Sequences per scheduler iteration (default: 32)
+  --max-num-seqs N  Sequences per scheduler iteration (default: 256, the value the two
+                   performance phases use)
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
   --timeout SEC   Timeout for each server process (default: 10800)
   -h, --help      Show this help
@@ -56,7 +57,7 @@ RESPONSE_ANOMALY_ARG=
 PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 TIMEOUT=10800
-MAX_NUM_SEQS=32
+MAX_NUM_SEQS=256
 while [[ $# -gt 0 ]]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;

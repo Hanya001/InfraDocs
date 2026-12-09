@@ -34,7 +34,8 @@ Options:
   --inductor-emulate-precision-casts
                     Preserve intermediate BF16/FP16 casts on the Inductor track only.
   --max-num-seqs N  Sequences per scheduler iteration, for the offline engine and the
-                    server alike (default: 32)
+                    server alike (default: 32; the prompts are few, and the smaller value
+                    also shortens graph capture at startup)
   -h, --help      Show this help
 EOF
 }

@@ -21,8 +21,8 @@ Options:
   --mtp          Enable MTP speculative decoding
   --mtp-tokens N Number of speculative tokens (default: 1)
   --max-model-len N  Override maximum model context length
-  --max-num-seqs N  Maximum number of sequences per iteration. Not passed unless given,
-                   so vLLM picks its default from the device memory (1024 on an Ascend950DT).
+  --max-num-seqs N  Maximum number of sequences per iteration (default: 256, the value the
+                   offline runner passes as well, for every model)
   --cudagraph-mode MODE  Graph capture mode for both tracks, e.g. FULL_DECODE_ONLY
                    (default: leave vLLM's choice). Only valid for default/inductor.
   --inductor-emulate-precision-casts
@@ -58,7 +58,7 @@ CACHE_ROOT=
 PREFIX_CACHING=
 EXTRA_ARGS=()
 VLLM_ARGS=()
-MAX_NUM_SEQS=()
+MAX_NUM_SEQS=(--max-num-seqs 256)
 CUDAGRAPH_MODE=
 INDUCTOR_EMULATE_PRECISION_CASTS=0
 TRACKS="default inductor"

@@ -21,10 +21,8 @@ Options:
   --kv-cache-dtype TYPE  Override KV Cache dtype, for example int8
   --tokenizer-mode MODE  Override tokenizer mode
   --max-model-len N  Override maximum model context length
-  --max-num-seqs N  Cap concurrent sequences; forwarded to vllm bench. Not passed unless
-                   given, so vLLM picks its default from the device memory (1024 on an
-                   Ascend950DT). Hybrid-attention models (e.g. Qwen3.8-27B) refuse to start
-                   at that default; jobs.txt passes 128 for them.
+  --max-num-seqs N  Maximum number of sequences per iteration, forwarded to vllm bench
+                   (default: 256, the value the serving runner passes as well)
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
   --timeout SEC   Timeout for each benchmark process (default: 21600)
   -h, --help      Show this help
@@ -42,6 +40,7 @@ TESTS="latency throughput"
 REPEATS=3
 TIMEOUT=21600
 INDUCTOR_EMULATE_PRECISION_CASTS=0
+MAX_NUM_SEQS=256
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -62,7 +61,7 @@ while [[ $# -gt 0 ]]; do
     --kv-cache-dtype) EXTRA_ARGS+=(--kv-cache-dtype "$2"); shift 2 ;;
     --tokenizer-mode) EXTRA_ARGS+=(--tokenizer-mode "$2"); shift 2 ;;
     --max-model-len) EXTRA_ARGS+=(--max-model-len "$2"); shift 2 ;;
-    --max-num-seqs) EXTRA_ARGS+=(--max-num-seqs "$2"); shift 2 ;;
+    --max-num-seqs) MAX_NUM_SEQS=$2; shift 2 ;;
     --gpu-memory-utilization) EXTRA_ARGS+=(--gpu-memory-utilization "$2"); shift 2 ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -111,7 +110,7 @@ run_one() {
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/engine_performance.py" run --benchmark "$test" --track "$track" \
     --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]+"${dataset_args[@]}"}" \
-    "${track_args[@]+"${track_args[@]}"}" -- "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" 2>&1 | tee "$prefix.log"
+    "${track_args[@]+"${track_args[@]}"}" -- --max-num-seqs "$MAX_NUM_SEQS" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" 2>&1 | tee "$prefix.log"
   if [[ $track == inductor ]]; then
     "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$prefix.log" \
       --cache-dir "$CACHE_ROOT/inductor" --out "$prefix.evidence.json"
