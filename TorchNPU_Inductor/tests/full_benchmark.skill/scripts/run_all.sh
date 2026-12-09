@@ -130,6 +130,10 @@ while (( ${#pending[@]} || ${#RUNNING[@]} )); do
       launch "$name" "$model" "$tp" "$extra" "$CANDIDATES"
       log "JOB_LAUNCH phase=$PHASE name=$name tp=$tp candidates=$CANDIDATES used=$((used + tp))/$MAX_CARDS pending=${#pending[@]} running=${#RUNNING[@]}"
       launched=1
+      # npu_run decides a card is free by its process table, and a holder takes a few
+      # seconds to show up there. Launching the next job right away makes every npu_run
+      # see the same free card and fight over the same holder slot. Give the holder time.
+      sleep "${LAUNCH_STAGGER:-5}"
       break
     done
   fi
