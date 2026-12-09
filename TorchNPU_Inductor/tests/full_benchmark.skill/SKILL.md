@@ -68,7 +68,7 @@ PHASE=task_accuracy bash scripts/run_all.sh
 | `serving_performance` | default 与 Inductor 的 HTTP 在线服务性能 | ShareGPT QPS 4/16/inf，各 200 条、预热 10 条、输出 256；随机 8192/1024，32 条、预热 8 条、并发 8。比较输出吞吐、TPOT、TTFT |
 | `engine_performance` | default 与 Inductor 的离线引擎性能 | latency 输入 32、输出 128、batch 8、预热 5 次、测量 15 次；throughput 使用 ShareGPT 200 条、0 条额外预热 |
 | `precision` | eager 与 Inductor 的固定输入精度 | 4 条短 prompt 加 4 条长 prompt；比较 token、文本、PR 前 3 token 和原有全序列 logprob 规则；Embedding 走同一入口的 `--embedding` |
-| `task_accuracy` | eager 与 Inductor 的任务集准确率 | 默认 MMLU、GSM8K 各 200 题，比较分数和逐样本变化；支持 GPQA Diamond |
+| `task_accuracy` | eager 与 Inductor 的任务集准确率 | 默认 MMLU、GSM8K 各 200 题，比较分数和逐样本变化；AISBench 检出的回复异常默认记录条数后继续，传 `--no-allow-response-anomalies` 则遇到任何回复异常就让任务失败；支持 GPQA Diamond |
 
 精度检查同时保留两套要求：
 
@@ -76,6 +76,16 @@ PHASE=task_accuracy bash scripts/run_all.sh
 2. **原全序列规则**：继续检查完整 token 序列、文本和全序列 logprob，不用 PR 前 3 token 结果替代。
 
 数值差异只表示精度未通过，不会被当成结果文件损坏。缺字段、请求不完整或计数矛盾才属于完整性错误。
+
+任务集的回复异常记录在该路径 `accuracy_results.json` 的 `response_anomalies` 字段，比较时按类别汇总进 `compare.json` 的 `reference_anomalies` / `candidate_anomalies`，校验器给出警告，批次报告的任务集表里列出条数。
+
+## Inductor 路径核查（日志）
+
+每次 Inductor 运行结束时，`runtime.py evidence` 从日志判断这次运行是否真的走了 Inductor，还是回退到了 eager 或默认编译器。结论写在证据文件的 `log_path_verdict`（`inductor`、`other_path`、`unconfirmed`），各项计数写在 `log_path_check`。
+
+记为“走 Inductor”要同时满足：启动行的 backend 为 inductor 且不是 eager 模式；vllm-ascend 打印了 `Inductor compile-backend track active`；日志里有编译或加载已编译图的记录；默认编译器的标记（`AscendCompiler`、`npugraph_ex`、`torchair` 等）、Inductor 路径失效的警告、重编译上限和缓存加载失败的警告都是 0 行。
+
+校验器把 `other_path` 和 `unconfirmed` 记为错误，旧证据文件没有这项记录时给出警告。批次报告开头有一张“Inductor 路径核查”表，列出每个 Inductor 运行的结论和各项计数。每个 Inductor 运行都必须有传给证据收集的日志；精度阶段单卡运行时由 runner 保存 `inductor.generation.log`。
 
 ## 结果与统一报告
 
@@ -102,7 +112,7 @@ python scripts/report/validate_results.py \
   --json "$BATCH/validation.json"
 ```
 
-也可显式指定 `--phase serving_performance|engine_performance|precision|task_accuracy`。校验器同时兼容旧阶段状态文件。`validate_results.py` 只检查产物完整性、缓存、Inductor 证据和计数一致性，不负责生成报告。
+也可显式指定 `--phase serving_performance|engine_performance|precision|task_accuracy`。校验器同时兼容旧阶段状态文件。`validate_results.py` 只检查产物完整性、缓存、Inductor 证据（含日志路径核查）和计数一致性，不负责生成报告。
 
 结果仍放在 `server-results/benchmark/<日期_主题>/`，不带大体积缓存；临时调度脚本放 `server-scripts/benchmark-runs/<日期_主题>/`。历史结果和其中的绝对路径不改。
 

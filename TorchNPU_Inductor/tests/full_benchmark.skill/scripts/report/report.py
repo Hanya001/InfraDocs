@@ -52,6 +52,28 @@ def pair(values):
     return f"{statistics.median(default):.{digits}f} → {statistics.median(inductor):.{digits}f}"
 
 
+PATH_VERDICTS = {"inductor": "走 Inductor", "other_path": "未走 Inductor", "unconfirmed": "无法确认"}
+
+
+def format_anomalies(counts):
+    return "、".join(f"{category}×{count}" for category, count in counts.items()) if counts else "无"
+
+
+def path_verdict(evidence):
+    """(label, detail) from the log check recorded in one evidence file."""
+    if not evidence:
+        return "无证据文件", ""
+    check = evidence.get("log_path_check")
+    if check is None:
+        return "未做日志核查", ""
+    detail = (f"启动行 backend {'为 inductor' if check.get('startup_backend_inductor') else '不是 inductor'}"
+              f"{'、eager 模式' if check.get('enforce_eager') else ''}；冷编译 {check.get('cold_compiles', 0)} 次，"
+              f"加载已编译图 {check.get('cache_loads', 0)} 次；默认编译器标记 {check.get('default_compiler_lines', 0)} 行，"
+              f"路径失效警告 {check.get('inert_track_warnings', 0)} 行，"
+              f"离开路径警告 {check.get('left_path_warnings', 0)} 行")
+    return PATH_VERDICTS.get(evidence.get("log_path_verdict"), str(evidence.get("log_path_verdict"))), detail
+
+
 def describe(data, source):
     kind = data.get("comparison_type", "unknown")
     if kind == "generation":
@@ -74,6 +96,14 @@ def describe(data, source):
                           if values.get("sample_comparison", {}).get("available")]
         if sample_changes:
             result += "；逐样本 " + "；".join(sample_changes)
+        anomalies = []
+        for task, values in data["tasks"].items():
+            if "reference_anomalies" not in values:
+                anomalies.append(f"{task} 回复异常未记录")
+            else:
+                anomalies.append(f"{task} 回复异常 参照 {format_anomalies(values['reference_anomalies'])}、"
+                                 f"候选 {format_anomalies(values['candidate_anomalies'])}")
+        result += "；" + "；".join(anomalies)
     elif kind == "performance":
         result = (f"吞吐加速比 {format_speedup(data['output_throughput_speedup'])}；"
                   f"TPOT 加速比 {format_speedup(data['tpot_speedup'])}；"
@@ -85,17 +115,15 @@ def describe(data, source):
         result = f"{data['benchmark']}：{result}"
     elif kind == "inductor_evidence":
         evidence = data["evidence"]
-        result = f"有 Inductor 证据 {evidence['has_inductor_evidence']}"
+        verdict, detail = path_verdict(evidence)
+        result = (f"Inductor 路径（日志核查）：{verdict}；{detail}；"
+                  f"编译产物 {len(evidence.get('artifacts', []))} 个")
         actual = evidence.get("actual_compilation_config")
         if actual:
-            result += f"；实际 backend {actual.get('backend')}；图模式 {actual.get('cudagraph_mode')}"
+            result += f"；图模式 {actual.get('cudagraph_mode')}"
     else:
         result = "未识别的结果格式"
     return f"| {kind} | {source} | {result} |"
-
-
-def named_describe(name, data, source):
-    return f"| {name} |" + describe(data, source)[1:]
 
 
 def add_performance_statistics(data, source, groups):
@@ -151,7 +179,8 @@ def serving_performance(name, root, rounds):
             inner = evidence["evidence"]
             result["evidence"][repeat] = {
                 "has_inductor_evidence": inner["has_inductor_evidence"],
-                "actual_compilation_config": inner.get("actual_compilation_config"),
+                "log_path_verdict": inner.get("log_path_verdict"),
+                "log_path_check": inner.get("log_path_check"),
                 "artifact_count": len(inner.get("artifacts", []))}
     for key, _ in LOADS:
         rows = {}
@@ -245,9 +274,9 @@ def render_precision(data):
             f"- {track}：引擎初始化 {num(info['engine_init_s'], 0)} 秒；缓存状态 {info['cache_state']}；"
             f"返回码 {info['return_code']}；实际 backend {actual.get('backend')}，"
             f"图模式 {actual.get('cudagraph_mode')}，级别 {actual.get('level')}。")
-    evidence = data["evidence"] or {}
-    lines.append(f"- Inductor 路径证据：{evidence.get('has_inductor_evidence')}"
-                 f"（编译产物 {len(evidence.get('artifacts', []))} 个）。")
+    verdict, detail = path_verdict(data["evidence"])
+    lines.append(f"- Inductor 路径（日志核查）：{verdict}；{detail}；"
+                 f"编译产物 {len((data['evidence'] or {}).get('artifacts', []))} 个。")
     lines += ["", "| prompt | 输入类型 | 首次分叉位置 | 全序列首个失败规则 |", "|---:|---|---:|---|"]
     for prompt in data["prompts"]:
         first = prompt["first_diff_pos"]
@@ -262,9 +291,10 @@ def render_performance(data, rounds):
                        for row in rows.values() if row["capture_size"] is not None})
     states = [data["tracks"]["inductor"][r]["cache_state"] for r in sorted(data["tracks"]["inductor"])]
     evidence = data["evidence"]
+    verdicts = "、".join(f"第 {repeat} 轮 {path_verdict(item)[0]}" for repeat, item in sorted(evidence.items()))
     lines.append(f"- 捕获上限：{'、'.join(map(str, captures)) or '未记录'}（两条路径相同）；"
                  f"Inductor 缓存状态（逐轮）：{'、'.join(states) or '无记录'}；"
-                 f"Inductor 证据：{sum(1 for e in evidence.values() if e['has_inductor_evidence'])}/{rounds} 轮。")
+                 f"Inductor 路径（日志核查）：{verdicts or '无证据文件'}。")
     lines += ["", "每格 default → Inductor 和加速比均取各轮中位数，方括号内是各轮的最小值和最大值。", "",
               "| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 阈值内 |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -337,6 +367,99 @@ def versus_previous(entries, previous):
     return lines
 
 
+OFFLINE_METRICS = {"avg_latency": "平均延迟（秒）", "p99_latency": "P99 延迟（秒）",
+                   "requests_per_second": "请求吞吐（请求/秒）",
+                   "tokens_per_second": "总 token 吞吐（输入+输出，token/秒）"}
+
+
+def render_engine(engine_results):
+    """One row per model, test and metric; values are the medians over the rounds found."""
+    groups = {}
+    for name, data, _ in engine_results:
+        for metric, values in data["metrics"].items():
+            groups.setdefault((name, data.get("benchmark", "unknown"), metric), []).append(values)
+    if not groups:
+        return []
+    lines = ["## 离线引擎性能", "",
+             "加速比为 Inductor 相对 default，大于 1.05 用粗体、小于 0.95 用斜体；方括号内是各轮的最小值和最大值。", "",
+             "| 模型 | 测试 | 指标 | 轮数 | Default | Inductor | 加速比 [最小, 最大] |",
+             "|---|---|---|---:|---:|---:|---|"]
+    for (name, test, metric), rows in sorted(groups.items()):
+        speedups = [row["speedup"] for row in rows]
+        lines.append(f"| {name} | {test} | {OFFLINE_METRICS.get(metric, metric)} | {len(rows)} "
+                     f"| {statistics.median(row['reference'] for row in rows):.6g} "
+                     f"| {statistics.median(row['candidate'] for row in rows):.6g} "
+                     f"| {format_speedup(statistics.median(speedups))} [{min(speedups):.3f}, {max(speedups):.3f}] |")
+    return lines + [""]
+
+
+def render_tasks(task_results):
+    if not task_results:
+        return []
+    lines = ["## 任务集准确率", "",
+             "得分单位是百分比；差值是候选相对参照的百分点变化。回复异常是 AISBench 对每条回复的检查结果，"
+             "这里列出各类异常的条数。", "",
+             "| 模型 | 任务 | 参照得分 | 候选得分 | 差值（百分点） | 回复异常（参照） | 回复异常（候选） "
+             "| 逐题变化（对→错 / 错→对） |",
+             "|---|---|---:|---:|---:|---|---|---|"]
+    for name, data, _ in task_results:
+        for task, values in data["tasks"].items():
+            sample = values.get("sample_comparison") or {}
+            changes = (f"{sample['correct_to_wrong']} / {sample['wrong_to_correct']}"
+                       if sample.get("available") else "—")
+            if "reference_anomalies" in values:
+                anomalies = (format_anomalies(values["reference_anomalies"]),
+                             format_anomalies(values["candidate_anomalies"]))
+            else:
+                anomalies = ("未记录", "未记录")
+            lines.append(f"| {name} | {task} | {values['reference_score']:.2f}（{data.get('reference_label', 'reference')}） "
+                         f"| {values['candidate_score']:.2f}（{data.get('candidate_label', 'candidate')}） "
+                         f"| {values['difference_percentage_points']:+.2f} | {anomalies[0]} | {anomalies[1]} | {changes} |")
+    return lines + [""]
+
+
+def path_runs(performances, precisions, batch):
+    """Every Inductor run with its evidence, as (phase, model, run, evidence)."""
+    runs = []
+    for data in performances:
+        for repeat, item in sorted(data["evidence"].items()):
+            runs.append(("在线服务性能", data["name"], f"第 {repeat} 轮", item))
+    for data in precisions:
+        runs.append(("固定输入精度", data["name"], "inductor", data["evidence"]))
+    if batch:
+        for entry in sorted(p for p in batch.iterdir() if p.is_dir()):
+            root = entry / "offline" / "offline_performance"
+            for path in sorted(root.glob("inductor.*.repeat*.evidence.json")) if root.is_dir() else []:
+                runs.append(("离线引擎性能", entry.name, path.name[len("inductor."):-len(".evidence.json")],
+                             load(path)["evidence"]))
+            path = entry / "task_accuracy" / "accuracy" / "inductor_evidence.json"
+            if path.is_file():
+                runs.append(("任务集准确率", entry.name, "inductor", load(path)["evidence"]))
+    return runs
+
+
+def render_path_checks(runs):
+    if not runs:
+        return []
+    lines = ["## Inductor 路径核查（日志）", "",
+             "依据是测试时保存的日志。启动行的 backend 为 inductor 且不是 eager 模式、vllm-ascend 打印了 "
+             "`Inductor compile-backend track active`、日志里有编译或加载已编译图的记录，并且默认编译器的标记、"
+             "Inductor 路径失效的警告、重编译上限和缓存加载失败的警告都是 0 行，才记为“走 Inductor”。", "",
+             "| 阶段 | 模型 | 运行 | 结论 | 冷编译 | 加载已编译图 | Inductor 调试输出 | Triton 内核编译 "
+             "| 默认编译器标记 | 路径失效警告 | 离开路径警告 | 编译产物 |",
+             "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for phase, name, run, evidence in runs:
+        check = (evidence or {}).get("log_path_check") or {}
+        artifacts = (evidence or {}).get("artifact_count", len((evidence or {}).get("artifacts", [])))
+        cells = [phase, name, run, path_verdict(evidence)[0]]
+        cells += [str(check.get(key, "—")) for key in ("cold_compiles", "cache_loads", "inductor_debug_traces",
+                                                      "triton_kernel_compiles", "default_compiler_lines",
+                                                      "inert_track_warnings", "left_path_warnings")]
+        cells.append(str(artifacts))
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines + [""]
+
+
 def write_output(text, path):
     if path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -395,15 +518,14 @@ def main():
         if name not in seen_precision:
             precisions.append(precision(name, Path(path)))
 
-    lines = ["## 精度（固定输入）", ""]
-    for data in precisions:
-        lines += render_precision(data) + [""]
-    if engine_results:
-        lines += ["## 离线引擎性能", "", "| 模型 | 类型 | 结果文件 | 摘要 |", "|---|---|---|"]
-        lines += [named_describe(name, data, path) for name, data, path in engine_results] + [""]
-    if task_results:
-        lines += ["## 任务集准确率", "", "| 模型 | 类型 | 结果文件 | 摘要 |", "|---|---|---|"]
-        lines += [named_describe(name, data, path) for name, data, path in task_results] + [""]
+    runs = path_runs(performances, precisions, args.batch)
+    lines = render_path_checks(runs)
+    if precisions:
+        lines += ["## 精度（固定输入）", ""]
+        for data in precisions:
+            lines += render_precision(data) + [""]
+    lines += render_engine(engine_results)
+    lines += render_tasks(task_results)
     lines += ["## 在线服务性能总览", "",
               "加速比均以 Inductor 相对 default 计算，三项都是越高越好；小于 0.95 用斜体、大于 1.05 用粗体。", ""]
     lines += render_overview(performances, args.rounds) + [""]
@@ -421,7 +543,12 @@ def main():
                                             for name, data, path in engine_results],
                                         "task_accuracy": [
                                             {"name": name, "path": str(path), "comparison": data}
-                                            for name, data, path in task_results]},
+                                            for name, data, path in task_results],
+                                        "inductor_path_checks": [
+                                            {"phase": phase, "model": name, "run": run,
+                                             "log_path_verdict": (evidence or {}).get("log_path_verdict"),
+                                             "log_path_check": (evidence or {}).get("log_path_check")}
+                                            for phase, name, run, evidence in runs]},
                                         ensure_ascii=False, indent=1), encoding="utf-8")
 
 

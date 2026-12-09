@@ -106,7 +106,6 @@ mkdir -p "$ROOT/correctness"
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
 SERVER_PID=
 BASE_URL=
-EVIDENCE_ARGS=()
 
 "$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
 
@@ -170,7 +169,8 @@ for track in eager inductor; do
       --cache-dir "$CACHE_ROOT/$track" \
       --out "$ROOT/correctness/$track.runtime.json" --timeout "$TIMEOUT" -- \
       "$PYTHON" "$SCRIPTS/precision.py" "$OPERATION" --model "$MODEL" --track "$track" \
-      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]+"${SERVER_EXTRA[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" "${PRECISION_ARGS[@]+"${PRECISION_ARGS[@]}"}"
+      --tp "$TP" --dp "$DP" --repeats "$REPEATS" --out "$ROOT/correctness/$track" "$PREFIX_CACHING" "${SERVER_EXTRA[@]+"${SERVER_EXTRA[@]}"}" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" "${PRECISION_ARGS[@]+"${PRECISION_ARGS[@]}"}" \
+      2>&1 | tee "$ROOT/correctness/$track.generation.log"
     continue
   fi
   start_server "$track"
@@ -181,12 +181,16 @@ for track in eager inductor; do
   stop_server
 done
 
+# Single-card runs use the offline engine, so the inductor log is the generation output
+# saved by tee; with DP>1 it is the server log.
 if [[ $DP -gt 1 ]]; then
-  EVIDENCE_ARGS=(--log "$ROOT/correctness/inductor.server.log")
+  EVIDENCE_LOG=$ROOT/correctness/inductor.server.log
+else
+  EVIDENCE_LOG=$ROOT/correctness/inductor.generation.log
 fi
 "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence \
   --run-config "$ROOT/correctness/inductor/run_config.json" \
-  "${EVIDENCE_ARGS[@]+"${EVIDENCE_ARGS[@]}"}" \
+  --log "$EVIDENCE_LOG" \
   --cache-dir "$CACHE_ROOT/inductor" --out "$ROOT/correctness/inductor_evidence.json"
 
 TYPE=generation

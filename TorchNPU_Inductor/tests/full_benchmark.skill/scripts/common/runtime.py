@@ -112,6 +112,49 @@ def snapshot(args, parser):
     print(f"ENVIRONMENT_RECORDED {args.out}", flush=True)
 
 
+# Lines that tell whether an Inductor run stayed on the Inductor path. The positive
+# marker is printed by vllm-ascend's platform.py once the final config is known; the
+# default-compiler markers appear only when AscendCompiler compiles the model; the
+# inert-track warnings are the two ways vllm-ascend leaves backend=inductor configured
+# but compiles nothing; the left-path warnings are what vLLM prints before it runs a
+# shape eager or recompiles after a cache load failure.
+INDUCTOR_TRACK_ACTIVE = r"Inductor compile-backend track active"
+DEFAULT_COMPILER_MARKERS = (r"AscendCompiler", r"npugraph_ex", r"NPUGRAPH_EX", r"torchair",
+                            r"npu_fx_compiler", r"Using OOT custom backend for compilation")
+INERT_TRACK_MARKERS = (r"the inductor track is inert",
+                       r"the inductor track was\s+already silently disabled")
+LEFT_PATH_MARKERS = (r"recompile_limit", r"cache_size_limit",
+                     r"Compiling model again due to a load failure")
+
+
+def log_path_check(text):
+    """What one log says about the Inductor path: configured, compiled or loaded, and no sign of leaving it."""
+    startup = [line for line in text.splitlines() if "Initializing a V1 LLM engine" in line]
+    counts = {
+        "track_active": len(re.findall(INDUCTOR_TRACK_ACTIVE, text)),
+        "cold_compiles": len(re.findall(r"\[backbone\] Compiling a graph for compile range", text)),
+        "cache_loads": len(re.findall(r"Directly load the compiled graph", text)),
+        "inductor_debug_traces": len(re.findall(r"torch/_inductor/debug\.py.* debug trace", text)),
+        "triton_kernel_compiles": len(re.findall(r"bishengir-compile \S*kernel\.mlir", text)),
+        "default_compiler_lines": sum(len(re.findall(marker, text)) for marker in DEFAULT_COMPILER_MARKERS),
+        "inert_track_warnings": sum(len(re.findall(marker, text)) for marker in INERT_TRACK_MARKERS),
+        "left_path_warnings": sum(len(re.findall(marker, text)) for marker in LEFT_PATH_MARKERS),
+    }
+    check = {"startup_lines": len(startup),
+             "startup_backend_inductor": bool(startup) and all("'backend': 'inductor'" in line for line in startup),
+             "enforce_eager": any("enforce_eager=True" in line for line in startup),
+             **counts}
+    configured = check["startup_backend_inductor"] and not check["enforce_eager"]
+    left = counts["default_compiler_lines"] + counts["inert_track_warnings"] + counts["left_path_warnings"]
+    if not configured or left:
+        check["verdict"] = "other_path"
+    elif counts["track_active"] and counts["cold_compiles"] + counts["cache_loads"]:
+        check["verdict"] = "inductor"
+    else:
+        check["verdict"] = "unconfirmed"
+    return check
+
+
 def evidence(args, parser):
     if args.out.exists():
         parser.error(f"output already exists: {args.out}")
@@ -140,7 +183,9 @@ def evidence(args, parser):
         "cudagraph_modes": sorted(set(re.findall(r"cudagraph_mode[=:\" ]+([A-Z_]+)", combined))),
         "capture_log_lines": len(re.findall(r"(?i)cudagraph.*captur|captur.*cudagraph", combined)),
         "replay_log_lines": len(re.findall(r"(?i)cudagraph.*replay|replay.*cudagraph", combined)),
+        "log_path_check": log_path_check(combined),
     }
+    result["log_path_verdict"] = result["log_path_check"]["verdict"]
     actual_backend = actual_config.get("backend") == "inductor" if actual_config else False
     result["has_inductor_evidence"] = bool(actual_backend or result["backend_in_log"] or artifacts)
     report = {"comparison_type": "inductor_evidence", "logs": list(log_texts),

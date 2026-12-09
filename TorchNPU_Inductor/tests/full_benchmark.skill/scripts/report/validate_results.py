@@ -87,13 +87,38 @@ def require_file(path, errors):
     return True
 
 
-def evidence_ok(path, errors):
+def load_evidence(path, errors):
     if not require_file(path, errors):
-        return False
+        return None
     try:
-        inner = load(path)["evidence"]
+        return load(path)["evidence"]
     except (KeyError, json.JSONDecodeError) as exc:
         errors.append(f"{path}: invalid evidence JSON: {exc}")
+        return None
+
+
+def log_path_ok(path, inner, errors, warnings):
+    """The log check recorded at test time must say the run stayed on the Inductor path."""
+    verdict = inner.get("log_path_verdict")
+    if verdict is None:
+        warnings.append(f"{path}: no log path check recorded (older evidence file)")
+        return True
+    if verdict == "inductor":
+        return True
+    check = inner.get("log_path_check") or {}
+    errors.append(
+        f"{path}: log check verdict is '{verdict}': startup backend inductor="
+        f"{check.get('startup_backend_inductor')}, enforce_eager={check.get('enforce_eager')}, "
+        f"track active={check.get('track_active')}, cold compiles={check.get('cold_compiles')}, "
+        f"cache loads={check.get('cache_loads')}, default compiler lines={check.get('default_compiler_lines')}, "
+        f"inert track warnings={check.get('inert_track_warnings')}, "
+        f"left path warnings={check.get('left_path_warnings')}")
+    return False
+
+
+def evidence_ok(path, errors, warnings):
+    inner = load_evidence(path, errors)
+    if inner is None:
         return False
     actual = inner.get("actual_compilation_config") or {}
     ok = (inner.get("has_inductor_evidence") is True
@@ -102,7 +127,7 @@ def evidence_ok(path, errors):
           and bool(inner.get("artifacts")))
     if not ok:
         errors.append(f"{path}: evidence is not an Inductor compile path with artifacts")
-    return ok
+    return ok and log_path_ok(path, inner, errors, warnings)
 
 
 def check_runtime(path, expected_suffix, errors, warnings):
@@ -159,7 +184,7 @@ def validate_performance(batch, name, rounds, capture, errors, warnings):
 
     capture_values = {}
     for repeat in range(1, rounds + 1):
-        if evidence_ok(root / f"inductor.repeat{repeat}.evidence.json", errors):
+        if evidence_ok(root / f"inductor.repeat{repeat}.evidence.json", errors, warnings):
             result["evidence"] += 1
         states = {}
         for track in TRACKS:
@@ -244,20 +269,16 @@ def validate_performance(batch, name, rounds, capture, errors, warnings):
     return result
 
 
-def offline_evidence_ok(path, errors):
-    if not require_file(path, errors):
-        return False
-    try:
-        inner = load(path)["evidence"]
-    except (KeyError, json.JSONDecodeError) as exc:
-        errors.append(f"{path}: invalid evidence JSON: {exc}")
+def offline_evidence_ok(path, errors, warnings):
+    inner = load_evidence(path, errors)
+    if inner is None:
         return False
     ok = (inner.get("has_inductor_evidence") is True
           and inner.get("backend_in_log") is True
           and bool(inner.get("artifacts")))
     if not ok:
         errors.append(f"{path}: missing Inductor backend log or compile artifacts")
-    return ok
+    return ok and log_path_ok(path, inner, errors, warnings)
 
 
 def validate_offline_performance(batch, name, rounds, errors, warnings):
@@ -301,7 +322,7 @@ def validate_offline_performance(batch, name, rounds, errors, warnings):
                     except json.JSONDecodeError as exc:
                         errors.append(f"{raw_path}: invalid JSON: {exc}")
                 if track == "inductor" and offline_evidence_ok(
-                        root / f"{prefix}.evidence.json", errors):
+                        root / f"{prefix}.evidence.json", errors, warnings):
                     result["evidence"] += 1
         for test in OFFLINE_TESTS:
             compare_path = root / "compare" / f"{test}.repeat{repeat}.json"
@@ -372,7 +393,7 @@ def validate_precision(root, name, prompts, errors, warnings):
         if isinstance(result["pr_3token_within_tolerance"], bool) \
                 and result["pr_3token_within_tolerance"] != (passed == prompts):
             errors.append(f"{compare_path}: inconsistent PR 3-token tolerance result")
-    result["evidence"] = evidence_ok(evidence_path, errors)
+    result["evidence"] = evidence_ok(evidence_path, errors, warnings)
     if errors:
         result["status"] = "incomplete"
     return result
@@ -418,7 +439,7 @@ def validate_task_accuracy(root, errors, warnings):
         result["task_count"] = len(task_names)
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         errors.append(f"{compare_path}: incomplete task accuracy comparison: {exc}")
-    result["evidence"] = evidence_ok(root / "inductor_evidence.json", errors)
+    result["evidence"] = evidence_ok(root / "inductor_evidence.json", errors, warnings)
     if errors:
         result["status"] = "incomplete"
     return result
