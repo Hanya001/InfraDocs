@@ -103,9 +103,16 @@ def snapshot(args, parser):
         path = args.workspace / name
         if (path / ".git").exists():
             repositories.append(git_info(path))
+    settings = {}
+    for item in args.setting:
+        name, separator, value = item.partition("=")
+        if not separator or not name:
+            parser.error(f"--setting expects NAME=VALUE, got {item!r}")
+        settings[name] = value
     report = {"time": datetime.now().astimezone().isoformat(), "python": sys.executable,
               "python_version": sys.version, "workspace": str(args.workspace), "packages": packages,
               "repositories": repositories, "environment": {name: os.environ.get(name) for name in ENVIRONMENT},
+              "settings": settings,
               "env_sha256": file_hash(args.workspace / "env.sh")}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -491,6 +498,8 @@ def main():
     snapshot_parser = subparsers.add_parser("snapshot", help="Record software and runtime environment.")
     snapshot_parser.add_argument("--workspace", type=Path, required=True)
     snapshot_parser.add_argument("--out", type=Path, required=True)
+    snapshot_parser.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
+                                 help="Test setting to record next to the environment; repeatable.")
     snapshot_parser.set_defaults(handler=snapshot)
     evidence_parser = subparsers.add_parser("evidence", help="Collect Inductor path evidence.")
     evidence_parser.add_argument("--log", type=Path, action="append", default=[])

@@ -154,7 +154,7 @@ def performance_statistics(groups):
 
 
 def track_info(root, track, rounds):
-    """Capture cap and cache state per round, read from the server and runtime records."""
+    """Scheduler cap, capture cap and cache state per round, read from the server and runtime records."""
     rows = {}
     for repeat in range(1, rounds + 1):
         server = optional(root / f"{track}.repeat{repeat}.server.json")
@@ -162,7 +162,10 @@ def track_info(root, track, rounds):
         if server is None and runtime is None:
             continue
         requested = (server or {}).get("requested_compilation_config") or {}
-        rows[repeat] = {"capture_size": requested.get("max_cudagraph_capture_size"),
+        actual = (server or {}).get("actual_compilation_config") or {}
+        rows[repeat] = {"capture_size": requested.get("max_cudagraph_capture_size")
+                        or actual.get("max_cudagraph_capture_size"),
+                        "max_num_seqs": (server or {}).get("max_num_seqs"),
                         "cache_state": (runtime or {}).get("cache_state")}
     return rows
 
@@ -312,10 +315,14 @@ def render_precision(data):
 
 def render_performance(data, rounds):
     lines = [f"### {data['name']}：default → Inductor 在线服务性能", ""]
-    captures = sorted({row["capture_size"] for rows in data["tracks"].values()
-                       for row in rows.values() if row["capture_size"] is not None})
+    tracks = data["tracks"].values()
+    captures = sorted({row["capture_size"] for rows in tracks for row in rows.values()
+                       if row["capture_size"] is not None})
+    seqs = sorted({row["max_num_seqs"] for rows in tracks for row in rows.values()
+                   if row["max_num_seqs"] is not None})
     states = [data["tracks"]["inductor"][r]["cache_state"] for r in sorted(data["tracks"]["inductor"])]
-    lines.append(f"- 捕获上限：{'、'.join(map(str, captures)) or '未记录'}（两条路径相同）；"
+    lines.append(f"- 并发上限：{'、'.join(map(str, seqs)) or '未记录'}；"
+                 f"捕获上限：{'、'.join(map(str, captures)) or '未记录'}（两项两条路径相同）；"
                  f"Inductor 缓存状态（逐轮）：{'、'.join(states) or '无记录'}。")
     lines += ["", "每格 default → Inductor 和加速比均取各轮中位数，方括号内是各轮的最小值和最大值。", "",
               "| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 阈值内 |",

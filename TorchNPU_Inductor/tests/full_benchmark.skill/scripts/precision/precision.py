@@ -29,7 +29,10 @@ def actual_compilation_config(llm):
             "cudagraph_mode": config_value(config.cudagraph_mode),
             "level": config_value(getattr(config, "level", getattr(vllm_config, "optimization_level", None))),
             "mode": config_value(getattr(config, "mode", getattr(vllm_config, "performance_mode", None))),
-            "inductor_compile_config": getattr(config, "inductor_compile_config", None)}
+            "inductor_compile_config": getattr(config, "inductor_compile_config", None),
+            "max_cudagraph_capture_size": getattr(config, "max_cudagraph_capture_size", None),
+            "cudagraph_capture_sizes": getattr(config, "cudagraph_capture_sizes", None)}
+
 
 PROMPTS_SHORT_ACC = [
     "Hello, my name is",

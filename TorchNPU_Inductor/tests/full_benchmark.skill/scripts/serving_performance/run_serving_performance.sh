@@ -147,7 +147,8 @@ SERVER_PID=
 BASE_URL=
 COMPARISONS=()
 
-"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
+"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json" \
+  --setting "max_num_seqs=${MAX_NUM_SEQS[1]:-}" --setting "capture_size=${CAPTURE_SIZE:-}"
 
 free_port() {
   "$PYTHON" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'

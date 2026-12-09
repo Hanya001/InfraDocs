@@ -92,6 +92,8 @@ PHASE=task_accuracy bash scripts/run_all.sh
 
 每个模型的 runner 都生成自己的 Summary 和原始 JSON。单模型报告由同一个 `scripts/report/report.py` 生成，不再有第二套报告实现。
 
+并发上限和图捕获设置记在两类文件里：每个阶段的 `environment.json` 的 `settings` 是 runner 传下去的值（`max_num_seqs`，在线阶段另有 `capture_size`）；在线的 `server.json` 和精度的 `run_config.json` 的 `actual_compilation_config` 是引擎实际生效的图捕获上限和尺寸列表，`server.json` 另有 `max_num_seqs` 字段。
+
 批次报告：
 
 ```bash

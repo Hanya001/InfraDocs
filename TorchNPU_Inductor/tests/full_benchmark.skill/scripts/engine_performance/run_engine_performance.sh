@@ -92,7 +92,8 @@ mkdir -p "$ROOT/offline_performance"/{default,inductor,compare}
 CACHE_ROOT=${CACHE_ROOT:-$ROOT/cache}
 COMPARISONS=()
 
-"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json"
+"$PYTHON" "$SCRIPTS/../common/runtime.py" snapshot --workspace "$WORKSPACE" --out "$ROOT/environment.json" \
+  --setting "max_num_seqs=$MAX_NUM_SEQS"
 
 run_one() {
   local track=$1 test=$2 round=$3

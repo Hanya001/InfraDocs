@@ -25,7 +25,9 @@ def compilation_config_dict(vllm_config):
             "cudagraph_mode": config_value(config.cudagraph_mode),
             "level": config_value(getattr(config, "level", getattr(vllm_config, "optimization_level", None))),
             "mode": config_value(getattr(config, "mode", getattr(vllm_config, "performance_mode", None))),
-            "inductor_compile_config": getattr(config, "inductor_compile_config", None)}
+            "inductor_compile_config": getattr(config, "inductor_compile_config", None),
+            "max_cudagraph_capture_size": getattr(config, "max_cudagraph_capture_size", None),
+            "cudagraph_capture_sizes": getattr(config, "cudagraph_capture_sizes", None)}
 
 
 def record_server_config(command, metadata, requested):
@@ -38,9 +40,17 @@ def record_server_config(command, metadata, requested):
     engine_args = EngineArgs.from_cli_args(parsed)
     vllm_config = engine_args.create_engine_config()
     actual = compilation_config_dict(vllm_config)
+    if (engine_args.max_num_seqs is None and engine_args.max_cudagraph_capture_size is None
+            and engine_args.cudagraph_capture_sizes is None):
+        # vLLM sizes the graphs from max_num_seqs, whose default comes from the device memory.
+        # This short-lived process does not see the device, so the two values would be wrong;
+        # the server log has them.
+        actual["max_cudagraph_capture_size"] = None
+        actual["cudagraph_capture_sizes"] = None
     data = json.loads(metadata.read_text(encoding="utf-8"))
     data["requested_compilation_config"] = requested
     data["actual_compilation_config"] = actual
+    data["max_num_seqs"] = engine_args.max_num_seqs
     metadata.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
