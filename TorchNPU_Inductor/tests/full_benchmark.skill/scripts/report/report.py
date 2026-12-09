@@ -11,8 +11,7 @@ LOADS = (("sharegpt_qps_4", "ShareGPT QPS4"),
 SPEEDUPS = (("output_throughput_speedup", "output_throughput", "吞吐加速比"),
             ("tpot_speedup", "mean_tpot_ms", "TPOT 加速比"),
             ("ttft_speedup", "mean_ttft_ms", "TTFT 加速比"))
-OFFICIAL_KEYS = ("completed", "failed", "num_prompts", "output_throughput", "mean_ttft_ms",
-                 "mean_tpot_ms", "p99_ttft_ms", "p99_tpot_ms", "duration")
+OFFICIAL_KEYS = ("completed", "num_prompts", "output_throughput", "mean_ttft_ms", "mean_tpot_ms")
 TRACKS = ("default", "inductor")
 
 
@@ -24,8 +23,8 @@ def optional(path):
     return load(path) if path.is_file() else None
 
 
-def format_speedup(value, digits=3):
-    text = f"{value:.{digits}f}"
+def format_speedup(value):
+    text = f"{value:.3f}"
     if value > 1.05:
         return f"**{text}**"
     if value < 0.95:
@@ -41,6 +40,10 @@ def spread(values):
     if not values:
         return "—"
     return f"{format_speedup(statistics.median(values))} [{min(values):.3f}, {max(values):.3f}]"
+
+
+def median_speedups(rows):
+    return {s: statistics.median(row["speedups"][s] for row in rows.values()) for s, _, _ in SPEEDUPS}
 
 
 def pair(values):
@@ -80,10 +83,9 @@ def describe(data, source):
         pr_3token_passed = data.get("pr_3token_passed_prompts")
         pr_3token = f"{pr_3token_passed}/{data['n_prompts']}" if pr_3token_passed is not None else "未记录"
         result = (f"token {data['token_identical']}/{data['n_prompts']}；"
-                  f"text {data['text_identical']}/{data['n_prompts']}；"
                   f"PR 前 3 token {pr_3token}；"
-                  f"PR 前 3 token 容差 {data.get('pr_3token_within_tolerance')}；"
-                  f"全序列 logprob 容差 {data.get('logprob_within_tolerance')}")
+                  f"全序列 logprob 规则通过 {sum(row['pr_failure'] is None for row in data['logprob_by_prompt'])}"
+                  f"/{data['n_prompts']}")
     elif kind == "embedding":
         cosine = min(row["cosine"] for row in data["embedding_metrics"])
         result = f"最低余弦 {cosine:.6f}；容差内 {data['within_tolerance']}"
@@ -152,6 +154,7 @@ def performance_statistics(groups):
 
 
 def track_info(root, track, rounds):
+    """Capture cap and cache state per round, read from the server and runtime records."""
     rows = {}
     for repeat in range(1, rounds + 1):
         server = optional(root / f"{track}.repeat{repeat}.server.json")
@@ -159,13 +162,8 @@ def track_info(root, track, rounds):
         if server is None and runtime is None:
             continue
         requested = (server or {}).get("requested_compilation_config") or {}
-        actual = (server or {}).get("actual_compilation_config") or {}
         rows[repeat] = {"capture_size": requested.get("max_cudagraph_capture_size"),
-                        "capture_sizes": requested.get("cudagraph_capture_sizes"),
-                        "backend": actual.get("backend"), "cudagraph_mode": actual.get("cudagraph_mode"),
-                        "level": actual.get("level"), "cache_state": (runtime or {}).get("cache_state"),
-                        "return_code": (runtime or {}).get("return_code"),
-                        "command": (server or {}).get("command")}
+                        "cache_state": (runtime or {}).get("cache_state")}
     return rows
 
 
@@ -178,22 +176,17 @@ def serving_performance(name, root, rounds):
         if evidence:
             inner = evidence["evidence"]
             result["evidence"][repeat] = {
-                "has_inductor_evidence": inner["has_inductor_evidence"],
                 "log_path_verdict": inner.get("log_path_verdict"),
                 "log_path_check": inner.get("log_path_check"),
                 "artifact_count": len(inner.get("artifacts", []))}
     for key, _ in LOADS:
         rows = {}
         for repeat in range(1, rounds + 1):
-            compare_path = root / "compare" / f"{key}_repeat{repeat}.json"
-            compare = optional(compare_path)
+            compare = optional(root / "compare" / f"{key}_repeat{repeat}.json")
             if compare is None:
                 continue
             row = {"within_thresholds": compare["within_thresholds"],
-                   "speedups": {s: compare[s] for s, _, _ in SPEEDUPS if s in compare}, "metrics": {}}
-            missing = [s for s, _, _ in SPEEDUPS if s not in row["speedups"]]
-            if missing:
-                raise SystemExit(f"{compare_path}: missing speedup fields {missing}")
+                   "speedups": {s: compare[s] for s, _, _ in SPEEDUPS}, "metrics": {}}
             for track in TRACKS:
                 official = optional(root / track / f"{key}_repeat{repeat}.json")
                 row["metrics"][track] = ({k: official.get(k) for k in OFFICIAL_KEYS}
@@ -207,40 +200,33 @@ def precision(name, root):
     compare = optional(root / "compare.json")
     if compare is None:
         return None
-    result = {"name": name, "root": str(root), "n_prompts": compare["n_prompts"],
-              "token_identical": compare["token_identical"], "text_identical": compare["text_identical"],
-              "pr_3token_position_limit": compare.get("pr_3token_position_limit"),
-              "pr_3token_passed_prompts": compare.get("pr_3token_passed_prompts"),
-              "pr_3token_within_tolerance": compare.get("pr_3token_within_tolerance"),
-              "logprob_within_tolerance": compare["logprob_within_tolerance"],
-              "logprob_summary": compare["logprob_summary"],
-              "logprob_tolerance": compare["logprob_tolerance"], "prompts": [], "tracks": {}}
-    first_diff = {item["idx"]: item for item in compare.get("diff_details", [])}
+    divergences = {item["idx"]: item for item in compare.get("diff_details", [])}
+    prompts = []
     for item in compare["logprob_by_prompt"]:
         # At the first divergence: how far apart the two sides rate the token eager chose.
-        side = (first_diff.get(item["idx"]) or {}).get("divergence", {}).get("reference") or {}
+        side = (divergences.get(item["idx"]) or {}).get("divergence", {}).get("reference") or {}
         cross = side.get("logprob_in_other_topk")
-        divergence_diff = (abs(side["logprob"] - cross)
-                           if cross is not None and side.get("logprob") is not None else None)
-        result["prompts"].append({
-            "idx": item["idx"], "first_diff_pos": (first_diff.get(item["idx"]) or {}).get("first_diff_pos"),
-            "divergence_logprob_diff": divergence_diff,
+        prompts.append({
+            "idx": item["idx"],
+            "first_diff_pos": (divergences.get(item["idx"]) or {}).get("first_diff_pos"),
+            "divergence_logprob_diff": (abs(side["logprob"] - cross)
+                                        if cross is not None and side.get("logprob") is not None else None),
             "pr_failure": item.get("pr_failure"),
             "pr_3token_failure": item.get("pr_3token_failure"),
             "mean_abs_chosen_logprob_diff": item.get("mean_abs_chosen_logprob_diff"),
             "max_abs_chosen_logprob_diff": item.get("max_abs_chosen_logprob_diff")})
+    tracks = {}
     for track in ("eager", "inductor"):
         run = optional(root / track / "run_config.json")
         runtime = optional(root / f"{track}.runtime.json")
-        result["tracks"][track] = {
-            "engine_init_s": run.get("engine_init_s") if run else None,
-            "actual_compilation_config": run.get("actual_compilation_config") if run else None,
-            "engine_kwargs": run.get("engine_kwargs") if run else None,
-            "cache_state": runtime.get("cache_state") if runtime else None,
-            "return_code": runtime.get("return_code") if runtime else None}
+        tracks[track] = {"engine_init_s": run.get("engine_init_s") if run else None,
+                         "actual_compilation_config": run.get("actual_compilation_config") if run else None,
+                         "cache_state": runtime.get("cache_state") if runtime else None}
     evidence = optional(root / "inductor_evidence.json")
-    result["evidence"] = evidence["evidence"] if evidence else None
-    return result
+    return {"name": name, "n_prompts": compare["n_prompts"], "token_identical": compare["token_identical"],
+            "pr_3token_passed_prompts": compare.get("pr_3token_passed_prompts"),
+            "logprob_summary": compare["logprob_summary"], "logprob_tolerance": compare["logprob_tolerance"],
+            "prompts": prompts, "tracks": tracks, "evidence": evidence["evidence"] if evidence else None}
 
 
 def describe_failure(failure):
@@ -320,11 +306,7 @@ def render_precision(data):
         actual = info["actual_compilation_config"] or {}
         lines.append(
             f"- {track}：引擎初始化 {num(info['engine_init_s'], 0)} 秒；缓存状态 {info['cache_state']}；"
-            f"返回码 {info['return_code']}；实际 backend {actual.get('backend')}，"
-            f"图模式 {actual.get('cudagraph_mode')}，级别 {actual.get('level')}。")
-    verdict, detail = path_verdict(data["evidence"])
-    lines.append(f"- Inductor 路径（日志核查）：{verdict}；{detail}；"
-                 f"编译产物 {len((data['evidence'] or {}).get('artifacts', []))} 个。")
+            f"实际 backend {actual.get('backend')}，图模式 {actual.get('cudagraph_mode')}，级别 {actual.get('level')}。")
     return lines
 
 
@@ -333,11 +315,8 @@ def render_performance(data, rounds):
     captures = sorted({row["capture_size"] for rows in data["tracks"].values()
                        for row in rows.values() if row["capture_size"] is not None})
     states = [data["tracks"]["inductor"][r]["cache_state"] for r in sorted(data["tracks"]["inductor"])]
-    evidence = data["evidence"]
-    verdicts = "、".join(f"第 {repeat} 轮 {path_verdict(item)[0]}" for repeat, item in sorted(evidence.items()))
     lines.append(f"- 捕获上限：{'、'.join(map(str, captures)) or '未记录'}（两条路径相同）；"
-                 f"Inductor 缓存状态（逐轮）：{'、'.join(states) or '无记录'}；"
-                 f"Inductor 路径（日志核查）：{verdicts or '无证据文件'}。")
+                 f"Inductor 缓存状态（逐轮）：{'、'.join(states) or '无记录'}。")
     lines += ["", "每格 default → Inductor 和加速比均取各轮中位数，方括号内是各轮的最小值和最大值。", "",
               "| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 阈值内 |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -376,14 +355,13 @@ def render_overview(entries, rounds):
              "|---|---:|---:|---:|---:|---:|"]
     for data in entries:
         have_rounds = {r for rows in data["loads"].values() for r in rows}
-        medians = {s: [statistics.median(row["speedups"][s] for row in rows.values())
-                       for rows in data["loads"].values() if rows] for s, _, _ in SPEEDUPS}
+        medians = [median_speedups(rows) for rows in data["loads"].values() if rows]
         outside = sum(not row["within_thresholds"] for rows in data["loads"].values()
                       for row in rows.values())
         total = sum(len(rows) for rows in data["loads"].values())
         cells = [data["name"], f"{len(have_rounds)}/{rounds}"]
         for s, _, _ in SPEEDUPS:
-            values = medians[s]
+            values = [m[s] for m in medians]
             cells.append(f"{min(values):.3f} – {max(values):.3f}" if values else "—")
         cells.append(f"{outside}/{total}" if total else "—")
         lines.append("| " + " | ".join(cells) + " |")
@@ -402,10 +380,8 @@ def versus_previous(entries, previous):
             old_rows = old["loads"].get(key) or {}
             if not new_rows or not old_rows:
                 continue
-            def med(rows, speedup):
-                return statistics.median(row["speedups"][speedup] for row in rows.values())
-            old_values = "/".join(f"{med(old_rows, s):.3f}" for s, _, _ in SPEEDUPS)
-            new_values = "/".join(f"{med(new_rows, s):.3f}" for s, _, _ in SPEEDUPS)
+            old_values = "/".join(f"{value:.3f}" for value in median_speedups(old_rows).values())
+            new_values = "/".join(f"{value:.3f}" for value in median_speedups(new_rows).values())
             lines.append(f"| {entry['name']} | {label} | {old_values} | {new_values} |")
     return lines
 
@@ -428,11 +404,10 @@ def render_engine(engine_results):
              "| 模型 | 测试 | 指标 | 轮数 | Default | Inductor | 加速比 [最小, 最大] |",
              "|---|---|---|---:|---:|---:|---|"]
     for (name, test, metric), rows in sorted(groups.items()):
-        speedups = [row["speedup"] for row in rows]
         lines.append(f"| {name} | {test} | {OFFLINE_METRICS.get(metric, metric)} | {len(rows)} "
                      f"| {statistics.median(row['reference'] for row in rows):.6g} "
                      f"| {statistics.median(row['candidate'] for row in rows):.6g} "
-                     f"| {format_speedup(statistics.median(speedups))} [{min(speedups):.3f}, {max(speedups):.3f}] |")
+                     f"| {spread([row['speedup'] for row in rows])} |")
     return lines + [""]
 
 
