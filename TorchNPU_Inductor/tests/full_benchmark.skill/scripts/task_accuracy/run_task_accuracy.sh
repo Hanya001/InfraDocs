@@ -19,7 +19,8 @@ Options:
   --gsm8k-num-prompts N  Override GSM8K prompt count
   --gpqa-dataset PATH  Directory containing gpqa_diamond.csv
   --gpqa-num-prompts N  GPQA Diamond prompt count (must be 198)
-  --allow-response-anomalies  Record anomaly metrics and continue remaining tasks
+  --no-allow-response-anomalies  Fail the task when AISBench reports any response anomaly
+                  (default: record the anomaly metrics in accuracy_results.json and continue)
   --enable-prefix-caching  Enable prefix caching instead of disabling it
   --enable-expert-parallel  Enable expert parallel
   --quantization NAME  Override quantization method
@@ -50,7 +51,7 @@ MMLU_NUM_PROMPTS=
 GSM8K_NUM_PROMPTS=
 GPQA_DATASET=
 GPQA_NUM_PROMPTS=
-ALLOW_RESPONSE_ANOMALIES=
+RESPONSE_ANOMALY_ARG=
 PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 TIMEOUT=10800
@@ -73,7 +74,8 @@ while [[ $# -gt 0 ]]; do
     --gsm8k-num-prompts) GSM8K_NUM_PROMPTS=$2; shift 2 ;;
     --gpqa-dataset) GPQA_DATASET=$2; shift 2 ;;
     --gpqa-num-prompts) GPQA_NUM_PROMPTS=$2; shift 2 ;;
-    --allow-response-anomalies) ALLOW_RESPONSE_ANOMALIES=--allow-response-anomalies; shift ;;
+    --allow-response-anomalies) RESPONSE_ANOMALY_ARG=; shift ;;
+    --no-allow-response-anomalies) RESPONSE_ANOMALY_ARG=--no-allow-response-anomalies; shift ;;
     --enable-prefix-caching) PREFIX_CACHING=--enable-prefix-caching; shift ;;
     --enable-expert-parallel) EXTRA_ARGS+=(--enable-expert-parallel); shift ;;
     --quantization) EXTRA_ARGS+=(--quantization "$2"); shift 2 ;;
@@ -157,7 +159,7 @@ for track in $TRACKS; do
     --label "$track" --out "$ROOT/accuracy/$track" \
     --vllm-ascend-source "$WORKSPACE/vllm-ascend" --benchmark-home "$AISBENCH_HOME" \
     --mmlu-dataset "$MMLU" --gsm8k-dataset "$GSM8K" \
-    --tasks "$TASKS" --num-prompts "$NUM_PROMPTS" "${FIXED_ARGS[@]+"${FIXED_ARGS[@]}"}" $ALLOW_RESPONSE_ANOMALIES
+    --tasks "$TASKS" --num-prompts "$NUM_PROMPTS" "${FIXED_ARGS[@]+"${FIXED_ARGS[@]}"}" $RESPONSE_ANOMALY_ARG
   stop_server
   if [[ $track == inductor ]]; then
     "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$ROOT/accuracy/inductor.server.log" \

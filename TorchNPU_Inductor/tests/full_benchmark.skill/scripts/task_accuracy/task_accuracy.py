@@ -470,6 +470,18 @@ def numeric_score(data, task):
     return value
 
 
+def anomaly_counts(entry):
+    """Response anomalies AISBench recorded for one task, as {category: count}; empty when there are none."""
+    counts = {}
+    for name, value in ((entry.get("response_anomalies") or {}).get("metrics") or {}).items():
+        if not name.startswith("response_anomaly_") or name.endswith(("_total", "_count", "_rate", "_normal")):
+            continue
+        number = float(value)
+        if number > 0:
+            counts[name[len("response_anomaly_"):]] = int(number) if number == int(number) else number
+    return counts
+
+
 def compare(args, parser):
     if args.out.exists():
         parser.error(f"output already exists: {args.out}")
@@ -481,6 +493,8 @@ def compare(args, parser):
             reference_score, candidate_score = numeric_score(reference, task), numeric_score(candidate, task)
             tasks[task] = {"reference_score": reference_score, "candidate_score": candidate_score,
                            "difference_percentage_points": candidate_score - reference_score,
+                           "reference_anomalies": anomaly_counts(reference[task]),
+                           "candidate_anomalies": anomaly_counts(candidate[task]),
                            "sample_comparison": compare_samples(
                                args.reference, reference[task], args.candidate, candidate[task])}
     except (KeyError, ValueError, TypeError, json.JSONDecodeError) as error:
@@ -509,8 +523,9 @@ def main():
     run_parser.add_argument("--num-prompts", type=int, default=200)
     run_parser.add_argument("--fixed-data-root", type=Path,
                             help="Reuse a fixed200/fixed1000_500 directory without sampling")
-    run_parser.add_argument("--allow-response-anomalies", action="store_true",
-                            help="Record nonzero response anomaly metrics instead of aborting the remaining tasks")
+    run_parser.add_argument("--allow-response-anomalies", action=argparse.BooleanOptionalAction, default=True,
+                            help="Record nonzero response anomaly metrics in accuracy_results.json and continue "
+                                 "(default); --no-allow-response-anomalies fails the task on any anomaly instead")
     run_parser.add_argument("--mmlu-num-prompts", type=int)
     run_parser.add_argument("--gsm8k-num-prompts", type=int)
     run_parser.add_argument("--gpqa-num-prompts", type=int)
