@@ -28,6 +28,7 @@ Options:
   --kv-cache-dtype TYPE  Override KV Cache dtype, for example int8
   --tokenizer-mode MODE  Override tokenizer mode
   --max-model-len N  Override maximum model context length
+  --max-num-seqs N  Sequences per scheduler iteration (default: 32)
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
   --timeout SEC   Timeout for each server process (default: 10800)
   -h, --help      Show this help
@@ -55,6 +56,7 @@ RESPONSE_ANOMALY_ARG=
 PREFIX_CACHING=--no-enable-prefix-caching
 EXTRA_ARGS=()
 TIMEOUT=10800
+MAX_NUM_SEQS=32
 while [[ $# -gt 0 ]]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;
@@ -83,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --kv-cache-dtype) EXTRA_ARGS+=(--kv-cache-dtype "$2"); shift 2 ;;
     --tokenizer-mode) EXTRA_ARGS+=(--tokenizer-mode "$2"); shift 2 ;;
     --max-model-len) EXTRA_ARGS+=(--max-model-len "$2"); shift 2 ;;
+    --max-num-seqs) MAX_NUM_SEQS=$2; shift 2 ;;
     --gpu-memory-utilization) EXTRA_ARGS+=(--gpu-memory-utilization "$2"); shift 2 ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -94,7 +97,7 @@ done
 [[ -f $MODEL/config.json ]] || { echo "Missing model config: $MODEL/config.json" >&2; exit 2; }
 [[ -f $WORKSPACE/env.sh ]] || { echo "Missing workspace environment: $WORKSPACE/env.sh" >&2; exit 2; }
 [[ -d $AISBENCH_HOME && -d $MMLU && -d $GSM8K ]] || { echo 'Invalid AISBench or dataset directory' >&2; exit 2; }
-[[ $TP =~ ^[1-9][0-9]*$ && $NUM_PROMPTS =~ ^[1-9][0-9]*$ && $TIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid TP, prompt count or timeout' >&2; exit 2; }
+[[ $TP =~ ^[1-9][0-9]*$ && $NUM_PROMPTS =~ ^[1-9][0-9]*$ && $MAX_NUM_SEQS =~ ^[1-9][0-9]*$ && $TIMEOUT =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid TP, prompt count, max-num-seqs or timeout' >&2; exit 2; }
 IFS=',' read -r -a CARDS <<< "$DEVICES"
 [[ ${#CARDS[@]} -eq $TP ]] || { echo 'The number of devices must equal TP' >&2; exit 2; }
 for _track in $TRACKS; do
@@ -146,7 +149,7 @@ start_server() {
     --cache-dir "$CACHE_ROOT/$track" \
     --out "$prefix.runtime.json" --timeout "$TIMEOUT" -- \
     "$PYTHON" "$SCRIPTS/../serving_performance/server.py" run --model "$MODEL" --track "$track" \
-    --port "$port" --tp "$TP" "$PREFIX_CACHING" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
+    --port "$port" --tp "$TP" --max-num-seqs "$MAX_NUM_SEQS" "$PREFIX_CACHING" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
     --metadata "$prefix.server.json" -- --seed 0 > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
   "$PYTHON" "$SCRIPTS/../serving_performance/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID"

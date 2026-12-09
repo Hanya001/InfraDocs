@@ -33,7 +33,8 @@ Options:
                     FULL_DECODE_ONLY).  Unset keeps the vLLM preset default.
   --inductor-emulate-precision-casts
                     Preserve intermediate BF16/FP16 casts on the Inductor track only.
-  --max-num-seqs N  Server-side concurrency cap (default: vLLM's 32).
+  --max-num-seqs N  Sequences per scheduler iteration, for the offline engine and the
+                    server alike (default: 32)
   -h, --help      Show this help
 EOF
 }
@@ -54,7 +55,7 @@ VLLM_ARGS=()
 PRECISION_ARGS=()
 CUDAGRAPH_MODE=
 INDUCTOR_EMULATE_PRECISION_CASTS=0
-MAX_NUM_SEQS=
+MAX_NUM_SEQS=32
 while [[ $# -gt 0 ]]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;

@@ -44,6 +44,9 @@ PHASE=task_accuracy bash scripts/run_all.sh
 - `ROUNDS`：性能测试轮数，默认 2；`PRECISION_REPEATS` 控制精度生成次数，旧 `CORRECTNESS_REPEATS` 可继续使用。
 - `MAX_CARDS`、`CARD_ORDER`、`DEVICE_SETTLE`、`DEVICE_WAIT`：控制可用卡和等待方式。
 - `CAPTURE`：在线性能图捕获上限，默认不设置；需要专项实验时可设为 1024。
+- `--max-num-seqs`：在线和离线性能脚本默认都不传，和官方 benchmark 一样交给 vLLM 按显存和用途选。A5 的 Ascend950DT 上离线和在线都是 1024（`max_num_batched_tokens` 离线 16384、在线 8192）；`SchedulerConfig.DEFAULT_MAX_NUM_SEQS` 的 128 只在用途未知时兜底。不传时 vllm-ascend 把图捕获上限定在 512，日志里会出现 `max_cudagraph_capture_size (512) is smaller than the potential max tokens required for decode (1024)` 的提示。精度和任务集两个阶段默认传 32。jobs 第四列写了 `--max-num-seqs` 时，四个阶段都用这个值。
+- 含 Mamba 层的模型在 Mamba 缓存块数不到 1024 时起不来，日志报 `max_num_seqs (1024) exceeds available Mamba cache blocks`，所以 `jobs.txt` 里 Qwen3.8-27B 系列的四个任务显式写了 `--max-num-seqs 128`。
+- 2026-12-09 之前的在线批次用的是脚本显式传入的 128（12-08 之前是 32），和之后不传时的 1024 不是同一配置，跨批次比较在线数字时要分开看。
 - `SCRIPTS`：脚本根目录，默认从当前 skill 推导，不再依赖单独的 benchmark 副本。
 - `V`、`WS`、`SHAREGPT`：运行根目录、Inductor 工作区和 ShareGPT 文件。
 

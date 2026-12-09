@@ -65,7 +65,6 @@ def run(args, parser):
                "--model", args.model, "--host", args.host, "--port", str(port),
                "--tensor-parallel-size", str(args.tp), "--data-parallel-size", str(args.dp),
                "--max-model-len", str(args.max_model_len),
-               "--max-num-seqs", str(args.max_num_seqs),
                "--gpu-memory-utilization", str(args.gpu_memory_utilization)]
     # Graph-capture settings apply to both compiled tracks. Default only gets a
     # --compilation-config when a capture knob is given, so an unconfigured Default
@@ -102,6 +101,8 @@ def run(args, parser):
         command.extend(["--additional-config", args.additional_config])
     if args.kv_cache_dtype:
         command.extend(["--kv-cache-dtype", args.kv_cache_dtype])
+    if args.max_num_seqs is not None:
+        command.extend(["--max-num-seqs", str(args.max_num_seqs)])
     if args.enable_prefix_caching is not None:
         command.append("--enable-prefix-caching" if args.enable_prefix_caching else "--no-enable-prefix-caching")
     if args.mtp:
@@ -172,7 +173,9 @@ def main():
     run_parser.add_argument("--tp", type=int, default=1)
     run_parser.add_argument("--dp", type=int, default=1)
     run_parser.add_argument("--max-model-len", type=int, default=40960)
-    run_parser.add_argument("--max-num-seqs", type=int, default=32)
+    run_parser.add_argument("--max-num-seqs", type=int,
+                           help="Passed to vLLM only when given; otherwise vLLM picks its default "
+                                "from the device memory (1024 on an Ascend950DT)")
     run_parser.add_argument("--gpu-memory-utilization", type=float, default=0.80)
     run_parser.add_argument("--cudagraph-mode")
     run_parser.add_argument("--inductor-emulate-precision-casts", action="store_true")

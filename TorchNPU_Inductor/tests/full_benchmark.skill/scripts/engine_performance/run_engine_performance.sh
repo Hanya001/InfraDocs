@@ -21,9 +21,10 @@ Options:
   --kv-cache-dtype TYPE  Override KV Cache dtype, for example int8
   --tokenizer-mode MODE  Override tokenizer mode
   --max-model-len N  Override maximum model context length
-  --max-num-seqs N  Cap concurrent sequences; forwarded to vllm bench. Hybrid-attention
-                   models (e.g. Qwen3.8-27B) fail KV-cache group init at the default, so
-                   pass 1 for the latency benchmark on such models.
+  --max-num-seqs N  Cap concurrent sequences; forwarded to vllm bench. Not passed unless
+                   given, so vLLM picks its default from the device memory (1024 on an
+                   Ascend950DT). Hybrid-attention models (e.g. Qwen3.8-27B) refuse to start
+                   at that default; jobs.txt passes 128 for them.
   --gpu-memory-utilization N  Override vLLM memory utilization fraction
   --timeout SEC   Timeout for each benchmark process (default: 21600)
   -h, --help      Show this help
