@@ -250,23 +250,38 @@ def describe_failure(failure):
     return f"`{reason}`@{position}{detail}" if position is not None else f"`{reason}`{detail}"
 
 
+def render_precision_summary(precisions):
+    """One row per model; each pass count is the number of prompts passed out of all prompts."""
+    if not precisions:
+        return []
+    tolerance = precisions[0]["logprob_tolerance"]
+    lines = ["## 精度（固定输入）", "",
+             "三个通过数都是“通过的 prompt 数 / 总数”，三列的判定不同：", "",
+             "- **token 完全一致**：eager 与 Inductor 生成的 token 序列逐个相同，不看 logprob 数值。",
+             f"- **PR 前 3 token 通过**：只看前 3 个位置。第 1 个 token 必须相同，且 logprob 绝对差不超过 "
+             f"{tolerance['prefill_abs_logprob_diff_max']}；后两个位置 token 可以不同，但 eager 的 token 必须在 "
+             f"Inductor 的 Top-{tolerance['decode_topk']} 候选里，且它的 logprob 绝对差不超过 "
+             f"{tolerance['decode_abs_logprob_diff_max']}。",
+             "- **全序列 logprob 规则通过**：同一套判定检查全部位置，并且两边输出的 token 数相同。",
+             "- **分叉前 logprob 绝对差**：两条路径首次选出不同 token 之前，各位置上共同候选 token 的 logprob 绝对差。", "",
+             "| 模型 | prompt 数 | token 完全一致 | PR 前 3 token 通过 | 全序列 logprob 规则通过 "
+             "| 分叉前 logprob 绝对差（平均 / 最大） | Inductor 路径（日志核查） |",
+             "|---|---:|---:|---:|---:|---:|---|"]
+    for data in precisions:
+        summary = data["logprob_summary"]
+        total = data["n_prompts"]
+        pr_3token = data["pr_3token_passed_prompts"]
+        pr_3token_text = "—" if pr_3token is None else f"{pr_3token}/{total}"
+        lines.append(
+            f"| {data['name']} | {total} | {data['token_identical']}/{total} | {pr_3token_text} "
+            f"| {sum(p['pr_failure'] is None for p in data['prompts'])}/{total} "
+            f"| {num(summary['mean_abs_logprob_diff'], 6)} / {num(summary['max_abs_logprob_diff'], 6)} "
+            f"| {path_verdict(data['evidence'])[0]} |")
+    return lines + [""]
+
+
 def render_precision(data):
-    lines = [f"### {data['name']}：精度（固定输入 token/logprob）", ""]
-    summary = data["logprob_summary"]
-    tolerance = data["logprob_tolerance"]
-    full_passed = sum(p["pr_failure"] is None for p in data["prompts"])
-    pr_3token_passed = data["pr_3token_passed_prompts"]
-    pr_3token_text = (f"{pr_3token_passed}/{data['n_prompts']}"
-                      if pr_3token_passed is not None else "未记录")
-    lines.append(f"- token 完全一致：{data['token_identical']}/{data['n_prompts']}；"
-                 f"PR 前 3 token 通过：{pr_3token_text}；"
-                 f"全序列 logprob 规则通过：{full_passed}/{data['n_prompts']}。")
-    lines.append(f"- PR 前 3 token 容差：{data.get('pr_3token_within_tolerance')}；"
-                 f"全序列 logprob 容差：{data['logprob_within_tolerance']}。")
-    lines.append(f"- 分叉前的 logprob 绝对差：平均 {num(summary['mean_abs_logprob_diff'], 6)}，"
-                 f"最大 {num(summary['max_abs_logprob_diff'], 6)}；容差：prefill "
-                 f"{tolerance['prefill_abs_logprob_diff_max']}，decode "
-                 f"{tolerance['decode_abs_logprob_diff_max']}，Top-{tolerance['decode_topk']}。")
+    lines = [f"### {data['name']}：精度明细", ""]
     for track in ("eager", "inductor"):
         info = data["tracks"][track]
         actual = info["actual_compilation_config"] or {}
@@ -277,11 +292,13 @@ def render_precision(data):
     verdict, detail = path_verdict(data["evidence"])
     lines.append(f"- Inductor 路径（日志核查）：{verdict}；{detail}；"
                  f"编译产物 {len((data['evidence'] or {}).get('artifacts', []))} 个。")
-    lines += ["", "| prompt | 输入类型 | 首次分叉位置 | 全序列首个失败规则 |", "|---:|---|---:|---|"]
+    lines += ["", "| prompt | 输入类型 | 首次分叉位置 | PR 前 3 token | 全序列首个失败规则 |",
+              "|---:|---|---:|---|---|"]
     for prompt in data["prompts"]:
         first = prompt["first_diff_pos"]
         lines.append(f"| p{prompt['idx']} | {'短' if prompt['idx'] < 4 else '长'} | "
-                     f"{'—' if first is None else first} | {describe_failure(prompt['pr_failure'])} |")
+                     f"{'—' if first is None else first} | {describe_failure(prompt['pr_3token_failure'])} "
+                     f"| {describe_failure(prompt['pr_failure'])} |")
     return lines
 
 
@@ -520,10 +537,9 @@ def main():
 
     runs = path_runs(performances, precisions, args.batch)
     lines = render_path_checks(runs)
-    if precisions:
-        lines += ["## 精度（固定输入）", ""]
-        for data in precisions:
-            lines += render_precision(data) + [""]
+    lines += render_precision_summary(precisions)
+    for data in precisions:
+        lines += render_precision(data) + [""]
     lines += render_engine(engine_results)
     lines += render_tasks(task_results)
     lines += ["## 在线服务性能总览", "",
