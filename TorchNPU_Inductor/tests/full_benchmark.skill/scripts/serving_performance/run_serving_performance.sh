@@ -197,6 +197,8 @@ start_server() {
     --metadata "$prefix.server.json" -- --seed 0 "${VLLM_ARGS[@]+"${VLLM_ARGS[@]}"}" > "$prefix.server.log" 2>&1 &
   SERVER_PID=$!
   "$PYTHON" "$SCRIPTS/server.py" wait --base-url "$BASE_URL" --server-pid "$SERVER_PID" --timeout "$TIMEOUT"
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" kv-cache --log "$prefix.server.log" \
+    --environment "$ROOT/environment.json" --label "serving/$track/repeat$round"
 }
 
 # Run one load; a load whose requests fail or come back incomplete is re-run on the

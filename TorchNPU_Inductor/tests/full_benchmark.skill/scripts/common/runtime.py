@@ -119,6 +119,38 @@ def snapshot(args, parser):
     print(f"ENVIRONMENT_RECORDED {args.out}", flush=True)
 
 
+KV_CACHE_MEMORY = re.compile(r"Available KV cache memory:\s*([\d.]+)\s*GiB")
+KV_CACHE_SIZE = re.compile(r"NPU KV cache size:\s*([\d,]+) tokens,\s*"
+                           r"Maximum concurrency for ([\d,]+) tokens per request:\s*([\d.]+)x")
+
+
+def kv_cache(args, parser):
+    """Append the KV-cache numbers printed at one server start to environment.json."""
+    if not args.log.is_file():
+        parser.error(f"log not found: {args.log}")
+    text = args.log.read_text(encoding="utf-8", errors="replace")
+    memory = KV_CACHE_MEMORY.findall(text)
+    size = KV_CACHE_SIZE.findall(text)
+    if not memory and not size:
+        print(f"KV_CACHE_MISSING log={args.log}", flush=True)
+        return
+    record = {"log": str(args.log)}
+    if memory:
+        record["available_gib"] = float(memory[-1])
+    if size:
+        tokens, per_request, factor = size[-1]
+        record["tokens"] = int(tokens.replace(",", ""))
+        record["max_concurrency_tokens_per_request"] = int(per_request.replace(",", ""))
+        record["concurrency_factor"] = float(factor)
+    environment = (json.loads(args.environment.read_text(encoding="utf-8"))
+                   if args.environment.is_file() else {})
+    environment.setdefault("kv_cache", {})[args.label] = record
+    args.environment.parent.mkdir(parents=True, exist_ok=True)
+    args.environment.write_text(json.dumps(environment, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"KV_CACHE_RECORDED {args.environment} {args.label} "
+          f"{json.dumps(record, ensure_ascii=False)}", flush=True)
+
+
 # Lines that tell whether an Inductor run stayed on the Inductor path. The positive
 # marker is printed by vllm-ascend's platform.py once the final config is known; the
 # default-compiler markers appear only when AscendCompiler compiles the model; the
@@ -501,6 +533,11 @@ def main():
     snapshot_parser.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
                                  help="Test setting to record next to the environment; repeatable.")
     snapshot_parser.set_defaults(handler=snapshot)
+    kv_parser = subparsers.add_parser("kv-cache", help="Record KV cache numbers from one server log.")
+    kv_parser.add_argument("--log", type=Path, required=True)
+    kv_parser.add_argument("--environment", type=Path, required=True)
+    kv_parser.add_argument("--label", required=True)
+    kv_parser.set_defaults(handler=kv_cache)
     evidence_parser = subparsers.add_parser("evidence", help="Collect Inductor path evidence.")
     evidence_parser.add_argument("--log", type=Path, action="append", default=[])
     evidence_parser.add_argument("--cache-dir", type=Path, action="append", default=[])

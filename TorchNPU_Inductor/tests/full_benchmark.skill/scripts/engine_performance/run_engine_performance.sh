@@ -112,6 +112,8 @@ run_one() {
     "$PYTHON" "$SCRIPTS/engine_performance.py" run --benchmark "$test" --track "$track" \
     --model "$MODEL" --tp "$TP" --out "$output" "${dataset_args[@]+"${dataset_args[@]}"}" \
     "${track_args[@]+"${track_args[@]}"}" -- --max-num-seqs "$MAX_NUM_SEQS" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" 2>&1 | tee "$prefix.log"
+  "$PYTHON" "$SCRIPTS/../common/runtime.py" kv-cache --log "$prefix.log" \
+    --environment "$ROOT/environment.json" --label "engine/$track/$test/repeat$round"
   if [[ $track == inductor ]]; then
     "$PYTHON" "$SCRIPTS/../common/runtime.py" evidence --log "$prefix.log" \
       --cache-dir "$CACHE_ROOT/inductor" --out "$prefix.evidence.json"
