@@ -474,7 +474,7 @@ run_main() {
     if [ "$NO_HOLDER" != 1 ]; then
       start_holders || continue
     fi
-    settle_verify || { kill_holders; sleep 3; continue; }
+    settle_verify || { kill_holders; sleep 20; continue; }
     break
   done
   waited=$((SECONDS - start))

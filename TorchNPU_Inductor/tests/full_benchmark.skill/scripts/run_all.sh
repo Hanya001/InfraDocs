@@ -133,7 +133,9 @@ while (( ${#pending[@]} || ${#RUNNING[@]} )); do
       # npu_run decides a card is free by its process table, and a holder takes a few
       # seconds to show up there. Launching the next job right away makes every npu_run
       # see the same free card and fight over the same holder slot. Give the holder time.
-      sleep "${LAUNCH_STAGGER:-5}"
+      # It takes up to about 20 s from launch until the holder's row is confirmed in the
+      # process table, so the gap has to be at least that long.
+      sleep "${LAUNCH_STAGGER:-20}"
       break
     done
   fi
