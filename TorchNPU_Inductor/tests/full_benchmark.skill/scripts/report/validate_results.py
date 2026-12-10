@@ -39,10 +39,25 @@ def read_jobs(path):
         fields = line.split("|", 3)
         if len(fields) != 4:
             raise SystemExit(f"{path}:{line_number}: expected name|model|tp|extra")
-        jobs.append({"name": fields[0], "model": fields[1], "tp": int(fields[2])})
+        jobs.append({"name": fields[0], "model": fields[1], "tp": int(fields[2]),
+                     "extra": fields[3].strip()})
     if not jobs:
         raise SystemExit(f"{path}: no jobs")
     return jobs
+
+
+def loads_for(extra):
+    """Serving loads that run_serving_performance.sh runs for a job's extra arguments."""
+    args = extra.split()
+    qps = ["4", "16", "inf"]
+    skip_long = False
+    for i, arg in enumerate(args):
+        if arg == "--qps" and i + 1 < len(args):
+            qps = [] if args[i + 1] == "none" else args[i + 1].split(",")
+        elif arg == "--skip-long":
+            skip_long = True
+    return tuple([f"sharegpt_qps_{q}" for q in qps]
+                 + ([] if skip_long else ["random_8192_1024"]))
 
 
 def read_statuses(batch, phase):
@@ -155,9 +170,9 @@ def check_runtime(path, expected_suffix, errors, warnings):
     return runtime
 
 
-def validate_performance(batch, name, rounds, capture, errors, warnings):
+def validate_performance(batch, name, rounds, capture, errors, warnings, loads=LOADS):
     root = batch / name / "perf" / "performance"
-    result = {"status": "ok", "compare": 0, "expected_compare": rounds * len(LOADS),
+    result = {"status": "ok", "compare": 0, "expected_compare": rounds * len(loads),
               "evidence": 0, "request_groups": 0, "completed_requests": 0,
               "outside_threshold": [], "cache_states": []}
     if not root.is_dir():
@@ -166,11 +181,11 @@ def validate_performance(batch, name, rounds, capture, errors, warnings):
         return result
 
     expected = {(load_name, repeat) for repeat in range(1, rounds + 1)
-                for load_name in LOADS}
+                for load_name in loads}
     compare_root = root / "compare"
     present = set()
     for path in sorted(compare_root.glob("*.json")) if compare_root.is_dir() else []:
-        for load_name in LOADS:
+        for load_name in loads:
             for repeat in range(1, rounds + 1):
                 if path.name == f"{load_name}_repeat{repeat}.json":
                     present.add((load_name, repeat))
@@ -232,7 +247,7 @@ def validate_performance(batch, name, rounds, capture, errors, warnings):
         errors.append(f"{name}: tracks/rounds use different capture sizes: {capture_values}")
 
     for repeat in range(1, rounds + 1):
-        for load_name in LOADS:
+        for load_name in loads:
             compare_path = compare_root / f"{load_name}_repeat{repeat}.json"
             if not compare_path.is_file():
                 continue
@@ -492,6 +507,7 @@ def main():
     if not jobs_path.is_file():
         raise SystemExit(f"job list does not exist: {jobs_path} (use --jobs)")
     jobs = read_jobs(jobs_path)
+    loads_by_name = {job["name"]: loads_for(job["extra"]) for job in jobs}
     names = [job["name"] for job in jobs]
     errors = []
     warnings = []
@@ -563,7 +579,8 @@ def main():
             performance["tasks_ok"] += 1
             local_errors = []
             result = validate_performance(args.batch, name, args.rounds, args.capture,
-                                          local_errors, performance["warnings"])
+                                          local_errors, performance["warnings"],
+                                          loads_by_name.get(name, LOADS))
             errors.extend(local_errors)
             performance["errors"].extend(local_errors)
             performance["compare"] += result["compare"]
