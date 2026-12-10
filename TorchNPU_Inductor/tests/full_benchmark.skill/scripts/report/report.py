@@ -11,9 +11,11 @@ LOADS = (("sharegpt_qps_4", "ShareGPT QPS4"),
          ("random_32768_1024", "随机 32768/1024"),
          ("sharegpt_qps_inf_1000", "ShareGPT QPSinf 1000 条（混合步）"))
 SPEEDUPS = (("output_throughput_speedup", "output_throughput", "吞吐加速比"),
+            ("itl_speedup", "median_itl_ms", "ITL 中位加速比"),
             ("tpot_speedup", "mean_tpot_ms", "TPOT 加速比"),
             ("ttft_speedup", "mean_ttft_ms", "TTFT 加速比"))
-OFFICIAL_KEYS = ("completed", "num_prompts", "output_throughput", "mean_ttft_ms", "mean_tpot_ms")
+OFFICIAL_KEYS = ("completed", "num_prompts", "output_throughput", "mean_ttft_ms", "mean_tpot_ms",
+                 "median_itl_ms")
 TRACKS = ("default", "inductor")
 
 
@@ -39,13 +41,18 @@ def num(value, digits=3):
 
 
 def spread(values):
+    values = [value for value in values if value is not None]
     if not values:
         return "—"
     return f"{format_speedup(statistics.median(values))} [{min(values):.3f}, {max(values):.3f}]"
 
 
 def median_speedups(rows):
-    return {s: statistics.median(row["speedups"][s] for row in rows.values()) for s, _, _ in SPEEDUPS}
+    result = {}
+    for key, _, _ in SPEEDUPS:
+        values = [row["speedups"][key] for row in rows.values() if row["speedups"].get(key) is not None]
+        result[key] = statistics.median(values) if values else None
+    return result
 
 
 def pair(values):
@@ -145,11 +152,15 @@ def performance_statistics(groups):
              "| 负载 | 指标 | 轮数 | 中位数 | 最小值 | 最大值 |",
              "|---|---|---:|---:|---:|---:|"]
     metrics = (("output_throughput_speedup", "输出吞吐加速比"),
+               ("itl_speedup", "ITL 中位加速比"),
                ("tpot_speedup", "TPOT 加速比"), ("ttft_speedup", "TTFT 加速比"))
     for workload in sorted(groups):
         rows = groups[workload]
         for key, label in metrics:
-            values = [row[key] for row in rows]
+            values = [row[key] for row in rows if row.get(key) is not None]
+            if not values:
+                lines.append(f"| {workload} | {label} | 0 | — | — | — |")
+                continue
             lines.append(f"| {workload} | {label} | {len(values)} | {statistics.median(values):.3f} "
                          f"| {min(values):.3f} | {max(values):.3f} |")
     return lines
@@ -191,7 +202,7 @@ def serving_performance(name, root, rounds):
             if compare is None:
                 continue
             row = {"within_thresholds": compare["within_thresholds"],
-                   "speedups": {s: compare[s] for s, _, _ in SPEEDUPS}, "metrics": {}}
+                   "speedups": {s: compare.get(s) for s, _, _ in SPEEDUPS}, "metrics": {}}
             for track in TRACKS:
                 official = optional(root / track / f"{key}_repeat{repeat}.json")
                 row["metrics"][track] = ({k: official.get(k) for k in OFFICIAL_KEYS}
@@ -315,6 +326,43 @@ def render_precision(data):
     return lines
 
 
+def metric_cell(rows, metric):
+    return pair([{"default": row["metrics"]["default"].get(metric),
+                  "inductor": row["metrics"]["inductor"].get(metric)}
+                 if row["metrics"]["default"] and row["metrics"]["inductor"] else {}
+                 for row in rows.values()])
+
+
+def stability_verdict(rows):
+    """Compare the between-path difference with the same path's round-to-round swing."""
+    if len(rows) == 1:
+        return "单轮（无稳定性）"
+    parts, all_same = [], True
+    for key, metric, label in SPEEDUPS:
+        name = label.replace("加速比", "").strip()
+        values = [row["speedups"][key] for row in rows.values() if row["speedups"].get(key) is not None]
+        if len(values) < 2:
+            parts.append(f"{name} —")
+            all_same = False
+            continue
+        same_direction = all(value > 1 for value in values) or all(value < 1 for value in values)
+        swing = 0.0
+        for track in TRACKS:
+            raw = [row["metrics"][track].get(metric) for row in rows.values()
+                   if row["metrics"][track] and row["metrics"][track].get(metric) is not None]
+            if len(raw) >= 2 and min(raw) > 0:
+                swing = max(swing, (max(raw) - min(raw)) / min(raw))
+        if not same_direction:
+            parts.append(f"{name} 不确认（方向不一致）")
+            all_same = False
+        elif abs(statistics.median(values) - 1) < swing:
+            parts.append(f"{name} 不确认（差别小于波动）")
+            all_same = False
+        else:
+            parts.append(f"{name} 同向")
+    return f"{len(rows)} 轮同向" if all_same else "；".join(parts)
+
+
 def render_performance(data, rounds):
     lines = [f"### {data['name']}：default → Inductor 在线服务性能", ""]
     tracks = data["tracks"].values()
@@ -326,27 +374,27 @@ def render_performance(data, rounds):
     lines.append(f"- 并发上限：{'、'.join(map(str, seqs)) or '未记录'}；"
                  f"捕获上限：{'、'.join(map(str, captures)) or '未记录'}（两项两条路径相同）；"
                  f"Inductor 缓存状态（逐轮）：{'、'.join(states) or '无记录'}。")
-    lines += ["", "每格 default → Inductor 和加速比均取各轮中位数，方括号内是各轮的最小值和最大值。", "",
-              "| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 阈值内 |",
-              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    lines += ["", "每格 default → Inductor 和加速比均取各轮中位数，方括号内是各轮的最小值和最大值。"
+              "“稳定性”按同一路径各轮的自身波幅和各轮比值方向判定；单轮不给稳定性结论。", "",
+              "| 负载 | 轮数 | 吞吐 (tokens/s) | ITL 中位 (ms) | TPOT (ms) | TTFT (ms) "
+              "| 吞吐加速比 | ITL 中位加速比 | TPOT 加速比 | TTFT 加速比 | 稳定性 | 阈值内 |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|"]
     for key, label in LOADS:
         rows = data["loads"].get(key) or {}
         if not rows:
-            lines.append(f"| {label} | 0 | — | — | — | — | — | — | 0/{rounds} |")
+            lines.append(f"| {label} | 0 | — | — | — | — | — | — | — | — | — | 0/{rounds} |")
             continue
         cells = [label, str(len(rows))]
         for _, metric, _ in SPEEDUPS:
-            cells.append(pair([{"default": row["metrics"]["default"][metric],
-                                "inductor": row["metrics"]["inductor"][metric]}
-                               if row["metrics"]["default"] and row["metrics"]["inductor"] else {}
-                               for row in rows.values()]))
+            cells.append(metric_cell(rows, metric))
         for speedup, _, _ in SPEEDUPS:
             cells.append(spread([row["speedups"][speedup] for row in rows.values()]))
+        cells.append(stability_verdict(rows))
         cells.append(f"{sum(row['within_thresholds'] for row in rows.values())}/{rounds}")
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "逐轮明细：", "",
-              "| 负载 | 轮次 | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 阈值内 | 完成请求 default/Inductor |",
-              "|---|---:|---:|---:|---:|---|---:|"]
+              "| 负载 | 轮次 | 吞吐加速比 | ITL 中位加速比 | TPOT 加速比 | TTFT 加速比 | 阈值内 | 完成请求 default/Inductor |",
+              "|---|---:|---:|---:|---:|---:|---|---:|"]
     for key, label in LOADS:
         for repeat, row in sorted((data["loads"].get(key) or {}).items()):
             metrics = row["metrics"]
@@ -354,14 +402,17 @@ def render_performance(data, rounds):
             if metrics["default"] and metrics["inductor"]:
                 done = (f"{metrics['default']['completed']}/{metrics['default']['num_prompts']} : "
                         f"{metrics['inductor']['completed']}/{metrics['inductor']['num_prompts']}")
-            lines.append(f"| {label} | {repeat} | " + " | ".join(format_speedup(row["speedups"][s]) for s, _, _ in SPEEDUPS)
-                         + f" | {'是' if row['within_thresholds'] else '否'} | {done} |")
+            speedups = " | ".join("—" if row["speedups"][s] is None else format_speedup(row["speedups"][s])
+                                  for s, _, _ in SPEEDUPS)
+            lines.append(f"| {label} | {repeat} | {speedups} "
+                         f"| {'是' if row['within_thresholds'] else '否'} | {done} |")
     return lines
 
 
 def render_overview(entries, rounds):
-    lines = ["| 模型 | 有效轮数 | 吞吐加速比中位数范围 | TPOT 加速比中位数范围 | TTFT 加速比中位数范围 | 阈值外（轮次×负载） |",
-             "|---|---:|---:|---:|---:|---:|"]
+    headers = " | ".join(f"{label}中位数范围" for _, _, label in SPEEDUPS)
+    lines = [f"| 模型 | 有效轮数 | {headers} | 阈值外（轮次×负载） |",
+             "|---|---:|" + "---:|" * len(SPEEDUPS) + "---:|"]
     for data in entries:
         have_rounds = {r for rows in data["loads"].values() for r in rows}
         medians = [median_speedups(rows) for rows in data["loads"].values() if rows]
@@ -370,7 +421,7 @@ def render_overview(entries, rounds):
         total = sum(len(rows) for rows in data["loads"].values())
         cells = [data["name"], f"{len(have_rounds)}/{rounds}"]
         for s, _, _ in SPEEDUPS:
-            values = [m[s] for m in medians]
+            values = [m[s] for m in medians if m[s] is not None]
             cells.append(f"{min(values):.3f} – {max(values):.3f}" if values else "—")
         cells.append(f"{outside}/{total}" if total else "—")
         lines.append("| " + " | ".join(cells) + " |")
@@ -389,13 +440,16 @@ def versus_previous(entries, previous):
             old_rows = old["loads"].get(key) or {}
             if not new_rows or not old_rows:
                 continue
-            old_values = "/".join(f"{value:.3f}" for value in median_speedups(old_rows).values())
-            new_values = "/".join(f"{value:.3f}" for value in median_speedups(new_rows).values())
+            old_values = "/".join("—" if value is None else f"{value:.3f}"
+                                  for value in median_speedups(old_rows).values())
+            new_values = "/".join("—" if value is None else f"{value:.3f}"
+                                  for value in median_speedups(new_rows).values())
             lines.append(f"| {entry['name']} | {label} | {old_values} | {new_values} |")
     return lines
 
 
-OFFLINE_METRICS = {"avg_latency": "平均延迟（秒）", "p99_latency": "P99 延迟（秒）",
+OFFLINE_METRICS = {"avg_latency": "平均延迟（秒）", "p50_latency": "P50 延迟（秒）",
+                   "p99_latency": "P99 延迟（秒）",
                    "requests_per_second": "请求吞吐（请求/秒）",
                    "tokens_per_second": "总 token 吞吐（输入+输出，token/秒）"}
 
