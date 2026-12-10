@@ -7,7 +7,9 @@ from pathlib import Path
 
 LOADS = (("sharegpt_qps_4", "ShareGPT QPS4"),
          ("sharegpt_qps_16", "ShareGPT QPS16"), ("sharegpt_qps_inf", "ShareGPT QPSinf"),
-         ("random_8192_1024", "随机 8192/1024"))
+         ("random_8192_1024", "随机 8192/1024"),
+         ("random_32768_1024", "随机 32768/1024"),
+         ("sharegpt_qps_inf_1000", "ShareGPT QPSinf 1000 条（混合步）"))
 SPEEDUPS = (("output_throughput_speedup", "output_throughput", "吞吐加速比"),
             ("tpot_speedup", "mean_tpot_ms", "TPOT 加速比"),
             ("ttft_speedup", "mean_ttft_ms", "TTFT 加速比"))

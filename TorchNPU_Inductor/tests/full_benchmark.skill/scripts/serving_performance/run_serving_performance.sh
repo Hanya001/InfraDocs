@@ -231,10 +231,19 @@ run_loads() {
       --dataset-name sharegpt --dataset-path "$SHAREGPT" \
       --request-rate "$qps"
   done
-  [[ $SKIP_LONG == 1 ]] || for input_len in 8192; do
+  if [[ " $QPS_LIST " == *" inf "* ]]; then
+    run_load "$ROOT/performance/$track/sharegpt_qps_inf_1000_repeat${round}.json" \
+      --dataset-name sharegpt --dataset-path "$SHAREGPT" \
+      --request-rate inf --num-prompts 1000
+  fi
+  [[ $SKIP_LONG == 1 ]] || for input_len in 8192 32768; do
+    extra=()
+    if [[ $input_len == 32768 ]]; then
+      extra=(--num-prompts 16)
+    fi
     run_load "$ROOT/performance/$track/random_${input_len}_1024_repeat${round}.json" \
       --dataset-name random --random-input-len "$input_len" \
-      --request-rate inf
+      --request-rate inf "${extra[@]+"${extra[@]}"}"
   done
 }
 
@@ -253,7 +262,20 @@ compare_loads() {
       --out "$output"
     COMPARISONS+=("$output")
   done
-  [[ $SKIP_LONG == 1 ]] || for input_len in 8192; do
+  if [[ " $QPS_LIST " == *" inf "* ]]; then
+    output=$ROOT/performance/compare/sharegpt_qps_inf_1000_repeat${round}.json
+    if [[ ! -f $ROOT/performance/default/sharegpt_qps_inf_1000_repeat${round}.json ||
+          ! -f $ROOT/performance/inductor/sharegpt_qps_inf_1000_repeat${round}.json ]]; then
+      echo "COMPARE_SKIPPED load=sharegpt_qps_inf_1000 round=$round reason=single_track"
+    else
+      "$PYTHON" "$SCRIPTS/serving_performance.py" compare \
+        --reference "$ROOT/performance/default/sharegpt_qps_inf_1000_repeat${round}.json" \
+        --candidate "$ROOT/performance/inductor/sharegpt_qps_inf_1000_repeat${round}.json" \
+        --out "$output"
+      COMPARISONS+=("$output")
+    fi
+  fi
+  [[ $SKIP_LONG == 1 ]] || for input_len in 8192 32768; do
     output=$ROOT/performance/compare/random_${input_len}_1024_repeat${round}.json
     if [[ ! -f $ROOT/performance/default/random_${input_len}_1024_repeat${round}.json ||
           ! -f $ROOT/performance/inductor/random_${input_len}_1024_repeat${round}.json ]]; then
