@@ -78,9 +78,11 @@ def compare(args, parser):
         reference = json.loads(args.reference.read_text(encoding="utf-8"))
         candidate = json.loads(args.candidate.read_text(encoding="utf-8"))
         if args.benchmark == "latency":
-            names = ("avg_latency", "p99_latency")
+            names = ("avg_latency", "p50_latency", "p99_latency")
             values = {
                 "avg_latency": (metric(reference, "avg_latency"), metric(candidate, "avg_latency")),
+                "p50_latency": (metric(reference["percentiles"], "50"),
+                                metric(candidate["percentiles"], "50")),
                 "p99_latency": (metric(reference["percentiles"], "99"),
                                 metric(candidate["percentiles"], "99")),
             }

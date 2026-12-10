@@ -89,6 +89,17 @@ def metric(data, name):
     return value
 
 
+# Extra fields recorded alongside the three threshold metrics. They are optional:
+# older result files may not contain them, and a missing value is simply skipped.
+OPTIONAL_METRICS = ("median_tpot_ms", "median_ttft_ms", "median_itl_ms",
+                    "p99_ttft_ms", "p99_tpot_ms", "mean_e2el_ms", "max_concurrent_requests")
+
+
+def optional_metric(data, name):
+    value = data.get(name)
+    return value if isinstance(value, (int, float)) else None
+
+
 def compare(args, parser):
     if args.out.exists():
         parser.error(f"output already exists: {args.out}")
@@ -104,13 +115,20 @@ def compare(args, parser):
     throughput_speedup = candidate_throughput / reference_throughput
     tpot_speedup = reference_tpot / candidate_tpot
     ttft_speedup = reference_ttft / candidate_ttft
+    reference_metrics = {"output_throughput": reference_throughput,
+                         "mean_tpot_ms": reference_tpot, "mean_ttft_ms": reference_ttft}
+    candidate_metrics = {"output_throughput": candidate_throughput,
+                         "mean_tpot_ms": candidate_tpot, "mean_ttft_ms": candidate_ttft}
+    for name in OPTIONAL_METRICS:
+        reference_value, candidate_value = optional_metric(reference, name), optional_metric(candidate, name)
+        if reference_value is not None and candidate_value is not None:
+            reference_metrics[name] = reference_value
+            candidate_metrics[name] = candidate_value
     report = {
         "comparison_type": "performance", "reference": str(args.reference), "candidate": str(args.candidate),
         "reference_label": args.reference_label, "candidate_label": args.candidate_label,
-        "reference_metrics": {"output_throughput": reference_throughput,
-                              "mean_tpot_ms": reference_tpot, "mean_ttft_ms": reference_ttft},
-        "candidate_metrics": {"output_throughput": candidate_throughput,
-                              "mean_tpot_ms": candidate_tpot, "mean_ttft_ms": candidate_ttft},
+        "reference_metrics": reference_metrics,
+        "candidate_metrics": candidate_metrics,
         "output_throughput_speedup": throughput_speedup,
         "tpot_speedup": tpot_speedup, "ttft_speedup": ttft_speedup,
         "thresholds": {"output_throughput_speedup_min": args.min_throughput_speedup,
@@ -119,6 +137,10 @@ def compare(args, parser):
         "within_thresholds": (throughput_speedup >= args.min_throughput_speedup
                               and tpot_speedup >= args.min_tpot_speedup
                               and ttft_speedup >= args.min_ttft_speedup)}
+    if "median_itl_ms" in reference_metrics:
+        report["itl_speedup"] = reference_metrics["median_itl_ms"] / candidate_metrics["median_itl_ms"]
+    if "median_tpot_ms" in reference_metrics:
+        report["tpot_median_speedup"] = reference_metrics["median_tpot_ms"] / candidate_metrics["median_tpot_ms"]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print("COMPARE " + json.dumps(report, ensure_ascii=False), flush=True)
