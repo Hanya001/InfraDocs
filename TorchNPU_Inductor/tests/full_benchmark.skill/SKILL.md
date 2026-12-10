@@ -46,7 +46,7 @@ PHASE=task_accuracy bash scripts/run_all.sh
 - `ROUNDS`：性能测试轮数，默认 2；`PRECISION_REPEATS` 控制精度生成次数，旧 `CORRECTNESS_REPEATS` 可继续使用。
 - `MAX_CARDS`、`CARD_ORDER`、`DEVICE_SETTLE`、`DEVICE_WAIT`：控制可用卡和等待方式。
 - `LAUNCH_STAGGER`：调度器放行两个任务之间的间隔秒数，默认 5。`npu_run.sh` 靠 `npu-smi` 进程表判断一张卡是否空闲，占位进程从启动到出现在进程表里有几秒延迟；任务紧挨着放行时，几个 `npu_run` 会同时看到同一张空闲卡、抢同一张卡，互相把对方当成外来进程后释放重来。间隔让前一个任务的占位先被看到，后面的任务自然挑下一张。
-- `CAPTURE`：图捕获尺寸。脚本默认不设置，由 vllm-ascend 取并发上限和 512 中较小的那个作上限（`vllm_ascend/platform.py` 的 `_get_reduced_cg_cap`）：并发 256 时捕获 35 个尺寸（到 256），并发 32 时 7 个（到 32）。专项实验可用 `CAPTURE` 设为 1024。
+- `CAPTURE`：在线性能的图捕获上限，默认 1024，default 和 Inductor 两条路径都生效，展开成 1、2、4、8、16、24、32，再按 2 的幂到 1024，共 12 个尺寸。启动时写 `CAPTURE=`（空）则不设置，由 vllm-ascend 取并发上限和 512 中较小的那个作上限（`vllm_ascend/platform.py` 的 `_get_reduced_cg_cap`）：并发 256 时捕获 35 个尺寸（到 256）。离线性能不设置图捕获尺寸。
 - `--max-num-seqs`：不传时 vLLM 按显存分档取默认值（`vllm/engine/arg_utils.py` 的 `get_batch_defaults`），A5 的 Ascend950DT 上是 1024；Qwen3.8-27B 在 1024 下起不来（Mamba 缓存块数不够，报 `max_num_seqs (1024) exceeds available Mamba cache blocks`）。测试条目最多 200 条请求同时发给服务，256 已经够用，更大的值没有区别，所以在线性能、离线性能和任务集三个阶段对所有模型统一传 256；精度阶段传 32，prompt 很少，启动更快。jobs 第四列可按模型覆盖。
 - `SCRIPTS`：脚本根目录，默认从当前 skill 推导，不再依赖单独的 benchmark 副本。
 - `V`、`WS`、`SHAREGPT`：运行根目录、Inductor 工作区和 ShareGPT 文件。

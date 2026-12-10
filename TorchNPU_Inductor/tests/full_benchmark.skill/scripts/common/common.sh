@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every knob below can be overridden from the environment, e.g.
-#   BATCH=... ROUNDS=2 MAX_CARDS=8 CAPTURE=1024 DEEPSEEK=1 bash ./run_all.sh
+#   BATCH=... ROUNDS=2 MAX_CARDS=8 CAPTURE= DEEPSEEK=1 bash ./run_all.sh
 V=${V:-/home/z00896543/validation/214build_20261120_1546}
 WS=${WS:-$V/inductor-meta-worktree}
 COMMON_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -8,8 +8,9 @@ SCRIPTS=${SCRIPTS:-$(cd -- "$COMMON_DIR/.." && pwd)}
 # results/<batch>; must be a new directory
 BATCH=${BATCH:-$V/results/perf_YYYYMMDD_NN}
 SHAREGPT=${SHAREGPT:-$V/datasets/ShareGPT_V3_unfiltered_cleaned_split.json}
-# Empty keeps the same default capture grid as the official benchmark.
-CAPTURE=${CAPTURE:-}
+# Capture cap for the serving phase; run_serving_performance.sh expands it into a size ladder.
+# CAPTURE= (empty) leaves the choice to vLLM. The offline phase keeps vLLM's own choice.
+CAPTURE=${CAPTURE-1024}
 ROUNDS=${ROUNDS:-2}
 MAX_CARDS=${MAX_CARDS:-4}
 DEVICE_SETTLE=${DEVICE_SETTLE:-15}
