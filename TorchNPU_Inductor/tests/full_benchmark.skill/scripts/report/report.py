@@ -449,9 +449,10 @@ def versus_previous(entries, previous):
 
 
 OFFLINE_METRICS = {"avg_latency": "平均延迟（秒）", "p50_latency": "P50 延迟（秒）",
-                   "p99_latency": "P99 延迟（秒）",
                    "requests_per_second": "请求吞吐（请求/秒）",
                    "tokens_per_second": "总 token 吞吐（输入+输出，token/秒）"}
+# 15 次迭代的尾部只有 1～2 个样本，p90/p99 的比值波动和收益同量级，不列出
+OFFLINE_SKIP = ("p90_latency", "p99_latency")
 
 
 def render_engine(engine_results):
@@ -459,18 +460,25 @@ def render_engine(engine_results):
     groups = {}
     for name, data, _ in engine_results:
         for metric, values in data["metrics"].items():
+            if metric in OFFLINE_SKIP:
+                continue
             groups.setdefault((name, data.get("benchmark", "unknown"), metric), []).append(values)
     if not groups:
         return []
     lines = ["## 离线引擎性能", "",
-             "加速比为 Inductor 相对 default，大于 1.05 用粗体、小于 0.95 用斜体；方括号内是各轮的最小值和最大值。", "",
+             "加速比为 Inductor 相对 default，大于 1.05 用粗体、小于 0.95 用斜体；方括号内是各轮的最小值和最大值。"
+             "带 † 的平均延迟表示绝对值不到 1 秒，这个比值不作结论。", "",
              "| 模型 | 测试 | 指标 | 轮数 | Default | Inductor | 加速比 [最小, 最大] |",
              "|---|---|---|---:|---:|---:|---|"]
     for (name, test, metric), rows in sorted(groups.items()):
+        reference = statistics.median(row["reference"] for row in rows)
+        speedup = spread([row["speedup"] for row in rows])
+        if metric == "avg_latency" and reference < 1.0:
+            speedup += " †"
         lines.append(f"| {name} | {test} | {OFFLINE_METRICS.get(metric, metric)} | {len(rows)} "
-                     f"| {statistics.median(row['reference'] for row in rows):.6g} "
+                     f"| {reference:.6g} "
                      f"| {statistics.median(row['candidate'] for row in rows):.6g} "
-                     f"| {spread([row['speedup'] for row in rows])} |")
+                     f"| {speedup} |")
     return lines + [""]
 
 
