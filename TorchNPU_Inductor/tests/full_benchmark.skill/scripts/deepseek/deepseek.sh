@@ -102,7 +102,7 @@ trap restore_shm EXIT
 perf_loads() { ls "$BATCH/$DS_NAME"/perf/performance/default/*_repeat1.json 2>/dev/null | wc -l; }
 
 log "DEEPSEEK_PERF_START"
-bash "$SCRIPTS/common/npu_run.sh" run -n "$DS_CARDS" -d "$DS_DEVICES" -s 15 -w 1800 -t 0 -- \
+bash "$SCRIPTS/common/npu_run.sh" run -n "$DS_CARDS" -d "$DS_DEVICES" -s 20 -w 1800 -t 0 -- \
   bash "$SCRIPTS/serving_performance/run_serving_performance.sh" --model "$DS_MODEL" --workspace "$WS" \
   --results "$BATCH/$DS_NAME/perf" --sharegpt "$SHAREGPT" \
   --devices '{devices}' --tp 1 --dp "$DS_DP" --enable-expert-parallel \

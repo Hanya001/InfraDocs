@@ -149,11 +149,11 @@ done
 log "PHASE_END phase=$PHASE$summary"
 
 # The optional DeepSeek stage belongs to the serving performance phase only.
-if [[ $PHASE == serving_performance && ${DEEPSEEK:-1} == 1 ]]; then
+if [[ $PHASE == serving_performance && ${DEEPSEEK:-0} == 1 ]]; then
   bash "$ORCH/deepseek/deepseek.sh"
   log "MASTER_END deepseek_rc=$?"
 elif [[ $PHASE == serving_performance ]]; then
-  log "MASTER_END deepseek skipped (DEEPSEEK=0)"
+  log "MASTER_END deepseek skipped (DEEPSEEK not 1)"
 else
   log "MASTER_END deepseek skipped (PHASE=$PHASE)"
 fi

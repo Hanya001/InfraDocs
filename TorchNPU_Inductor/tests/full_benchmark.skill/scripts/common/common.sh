@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Every knob below can be overridden from the environment, e.g.
-#   BATCH=... ROUNDS=2 MAX_CARDS=8 CAPTURE= DEEPSEEK=1 bash ./run_all.sh
+#   BATCH=... ROUNDS=2 MAX_CARDS=8 CAPTURE= bash ./run_all.sh
+#   The DeepSeek stage is off by default; DEEPSEEK=1 after PHASE=serving_performance runs it.
 V=${V:-/home/z00896543/validation/214build_20261120_1546}
 WS=${WS:-$V/inductor-meta-worktree}
 COMMON_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -13,7 +14,7 @@ SHAREGPT=${SHAREGPT:-$V/datasets/ShareGPT_V3_unfiltered_cleaned_split.json}
 CAPTURE=${CAPTURE-1024}
 ROUNDS=${ROUNDS:-2}
 MAX_CARDS=${MAX_CARDS:-4}
-DEVICE_SETTLE=${DEVICE_SETTLE:-15}
+DEVICE_SETTLE=${DEVICE_SETTLE:-20}
 DEVICE_WAIT=${DEVICE_WAIT:-1800}
 PRECISION_REPEATS=${PRECISION_REPEATS:-${CORRECTNESS_REPEATS:-1}}
 CORRECTNESS_REPEATS=${CORRECTNESS_REPEATS:-$PRECISION_REPEATS}

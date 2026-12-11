@@ -52,7 +52,7 @@ usage() { sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; }
 
 declare -A HBM=() UTIL=() ROWS=() NSPID=() MEM=() HPID=() COOL=()
 declare -a CANDS=() CHOSEN=() FREE_LIST=() ENVNAMES=() ARR=() LAUNCH_ARGS=()
-NEED=""; WAIT=3600; SETTLE=15; MAXS=1800; IDLE_MB=6000; VERBOSE=0
+NEED=""; WAIT=3600; SETTLE=20; MAXS=1800; IDLE_MB=6000; VERBOSE=0
 CARDS_CSV=""; NSMODE=unknown; PGID=""; CMD=""; MONPID=""; TMP=""
 RC=0
 
@@ -468,13 +468,67 @@ run_main() {
   trap 'log "收到 INT（Ctrl-C），收尾"; exit 130' INT
   trap 'log "收到 TERM/HUP，收尾"; exit 143' TERM HUP
 
+  # 每张卡一把文件锁：同一容器里可能有多个 run_all 并行，各自调用 npu_run。
+  # 扫到空闲卡后先非阻塞地锁这张卡，锁住了才做静置复核；复核期间持锁，别的 npu_run
+  # 想选同一张卡会立刻失败、转去下一张，于是不会再出现两个进程同时占同一张卡。
+  # 锁在卡这一级，不是全局：锁不同卡的两个任务可以并行。
+  LOCKDIR=${NPU_RUN_LOCK_DIR:-/tmp/npu_run_locks}
+  mkdir -p -m 0777 "$LOCKDIR" 2>/dev/null || true
+  declare -A LOCKFD=()
+
+  lock_cards() {
+    local c fd
+    for c in "${CHOSEN[@]}"; do
+      exec {fd}>>"$LOCKDIR/card-$c.lock" || { unlock_cards; return 1; }
+      chmod 0666 "$LOCKDIR/card-$c.lock" 2>/dev/null || true
+      if ! flock -n "$fd"; then
+        exec {fd}>&-
+        unlock_cards
+        return 1
+      fi
+      LOCKFD[$c]=$fd
+    done
+    return 0
+  }
+
+  unlock_cards() {
+    local c
+    for c in "${!LOCKFD[@]}"; do
+      flock -u "${LOCKFD[$c]}" 2>/dev/null
+      eval "exec ${LOCKFD[$c]}>&-"
+    done
+    LOCKFD=()
+  }
+
   start=$SECONDS
   while :; do
     gate_pick || { RC=99; return; }
-    if [ "$NO_HOLDER" != 1 ]; then
-      start_holders || continue
+    if ! lock_cards; then
+      log "选中的卡正被别人选（$CARDS_CSV），重新选卡"
+      sleep 2
+      continue
     fi
-    settle_verify || { kill_holders; sleep 20; continue; }
+    # 持锁后再看一遍：扫卡到上锁之间，卡可能已经被别人占了
+    refresh
+    taken=""
+    for c in "${CHOSEN[@]}"; do card_free "$c" || taken="$taken $c"; done
+    if [ -n "$taken" ]; then
+      log "上锁后发现卡被占（$taken），重新选卡"
+      unlock_cards
+      sleep 2
+      continue
+    fi
+    if [ "$NO_HOLDER" != 1 ]; then
+      if ! start_holders; then unlock_cards; continue; fi
+    fi
+    # 静置复核在持锁期间做：别的 npu_run 在这段时间里选不到这几张卡
+    if ! settle_verify; then
+      kill_holders
+      unlock_cards
+      sleep 20
+      continue
+    fi
+    unlock_cards
     break
   done
   waited=$((SECONDS - start))

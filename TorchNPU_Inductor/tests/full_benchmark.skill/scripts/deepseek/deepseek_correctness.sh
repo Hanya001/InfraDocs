@@ -49,7 +49,7 @@ export VLLM_USE_BREAKABLE_CUDAGRAPH=0
 DS_N=$(awk -F, '{print NF}' <<< "$DS_DEVICES")
 rm -rf "$DS_OUT"
 log "CORRECTNESS_START devices=$DS_DEVICES out=$DS_OUT"
-bash "$SCRIPTS/common/npu_run.sh" run -n "$DS_N" -d "$DS_DEVICES" -s 15 -w 1800 -t 0 -- \
+bash "$SCRIPTS/common/npu_run.sh" run -n "$DS_N" -d "$DS_DEVICES" -s 20 -w 1800 -t 0 -- \
   bash "$SCRIPTS/precision/run_precision.sh" \
   --model "$DS_MODEL" --workspace "$WS" --results "$DS_OUT" \
   --devices '{devices}' --tp 1 --dp "$DS_N" \
