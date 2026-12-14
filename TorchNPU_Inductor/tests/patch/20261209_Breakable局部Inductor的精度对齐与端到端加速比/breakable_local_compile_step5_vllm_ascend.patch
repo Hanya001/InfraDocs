@@ -1,0 +1,73 @@
+diff --git a/vllm_ascend/models/step5/model.py b/vllm_ascend/models/step5/model.py
+index a6ae689c4..451f89aa9 100644
+--- a/vllm_ascend/models/step5/model.py
++++ b/vllm_ascend/models/step5/model.py
+@@ -82,6 +82,7 @@ from vllm.sequence import IntermediateTensors
+ from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheSpec
+ 
+ from vllm_ascend.attention.utils import maybe_save_kv_layer_to_connector, wait_for_kv_layer_from_connector
++from vllm_ascend.compilation.torch_compile import torch_compile, torch_compile_requested
+ from vllm_ascend.device.device_op import DeviceOperator
+ from vllm_ascend.models.common.ops.sequence_parallel import (
+     sp_all_gather,
+@@ -111,6 +112,14 @@ else:
+     )
+ 
+ 
++@torch_compile()
++def _step5_add_residual(
++    x: torch.Tensor,
++    residual: torch.Tensor,
++) -> torch.Tensor:
++    return x.float() + residual.float()
++
++
+ def _kv_cache_torch_dtype(cache_config, vllm_config) -> torch.dtype:
+     cache_dtype = cache_config.cache_dtype if cache_config is not None else "auto"
+     if cache_dtype in ("auto", None, ""):
+@@ -1009,6 +1018,10 @@ class AscendStep5DecoderLayer(Step5DecoderLayer):
+             zero_centered=config.zero_centered,
+             dtype=norm_dtype,
+         )
++        # Decided here, where the engine config is visible: residual cast+add is compiled only for
++        # engines that request a compile backend; RMSNorm stays on the native npu_gemma_rms_norm op
++        # so the reduction matches eager bit for bit.
++        self._compile_add_residual = torch_compile_requested() and self.fp32_residual_connection
+ 
+     def _forward_ffn(
+         self,
+@@ -1019,6 +1032,8 @@ class AscendStep5DecoderLayer(Step5DecoderLayer):
+             ffn_output = self.moe(hidden_states, input_is_sequence_parallel=self.use_sequence_parallel)
+             if self.moe.experts.moe_config.is_sequence_parallel:
+                 return ffn_output
++            if self._compile_add_residual:
++                return ffn_output
+             return self._cast_for_residual(ffn_output)
+         return self.mlp(hidden_states)
+ 
+@@ -1030,7 +1045,11 @@ class AscendStep5DecoderLayer(Step5DecoderLayer):
+         padding: torch.Tensor | None = None,
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+         if residual is not None:
+-            hidden_states = self._add_for_residual(hidden_states, residual)
++            hidden_states = (
++                _step5_add_residual(hidden_states, residual)
++                if self._compile_add_residual
++                else self._add_for_residual(hidden_states, residual)
++            )
+         residual = hidden_states
+         hidden_states = self.input_layernorm(hidden_states)
+         hidden_states = self._cast_for_param_op(hidden_states)
+@@ -1044,7 +1063,11 @@ class AscendStep5DecoderLayer(Step5DecoderLayer):
+         if self.use_sequence_parallel:
+             hidden_states = sp_reduce_scatter(hidden_states)
+ 
+-        hidden_states = self._add_for_residual(hidden_states, residual)
++        hidden_states = (
++            _step5_add_residual(hidden_states, residual)
++            if self._compile_add_residual
++            else self._add_for_residual(hidden_states, residual)
++        )
+         residual = hidden_states
+         hidden_states = self.post_attention_layernorm(hidden_states)
+         hidden_states = self._cast_for_param_op(hidden_states)

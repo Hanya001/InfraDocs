@@ -1,0 +1,501 @@
+diff --git a/test/_inductor/triton_experimental/test_aclnn_parity_pointwise.py b/test/_inductor/triton_experimental/test_aclnn_parity_pointwise.py
+new file mode 100644
+index 0000000000..12f03967ce
+--- /dev/null
++++ b/test/_inductor/triton_experimental/test_aclnn_parity_pointwise.py
+@@ -0,0 +1,276 @@
++# Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
++"""Bitwise parity of tanh, sigmoid and division by a scalar with eager on A5.
++
++On A5 the triton_experimental backend lowers these three ops so that a fused
++kernel gives the same bits as the eager aclnn kernels:
++  * tanh follows the aclnn kernel (a polynomial below 0.6, then
++    ``1 - 2 / (exp(2|x|) + 1)``, then 1), uses ``tl.math.fma`` for the
++    kernel's fused multiply-adds, evaluates on ``|x|`` with the sign bit ORed
++    in at the end, and leaves out the kernel's saturation select because the
++    formula rounds to 1.0 from the bound on,
++  * sigmoid hands the rounded quotient of ``1 / (1 + exp(-x))`` on through a
++    select, so that a consumer in the same kernel cannot use the unrounded
++    reciprocal,
++  * ``x / scalar`` multiplies by the reciprocal rounded to float32, which is
++    what aclnn Divs does.
++
++The tests compare bit patterns, not values, on inputs that cover every branch
++of the tanh kernel, both of its bounds and the saturation region, and check
++that the generated code calls the helpers. Where eager gives NaN, NaN is
++enough. The override test runs without a device; the rest need an A5.
++"""
++
++import os
++import unittest
++from unittest import mock
++
++os.environ.setdefault("TORCHINDUCTOR_NPU_BACKEND", "triton_experimental")
++
++import torch
++from torch._inductor import config
++from torch._inductor.graph import GraphLowering
++from torch.testing._internal.common_utils import TestCase, run_tests
++
++import torch_npu  # noqa: F401
++import torch_npu._inductor  # noqa: F401
++from torch_npu._inductor.triton_experimental import device_props
++from torch_npu._inductor.triton_experimental.codegen import triton as te_codegen
++
++requires_a5 = unittest.skipUnless(
++    torch.npu.is_available() and device_props.is_a5(), "requires an Ascend 950 NPU"
++)
++
++# Branch bounds of the aclnn tanh kernel, as float32 values.
++TH = float(torch.tensor(0.6, dtype=torch.float32))
++SAT = 9.010913848876953
++
++
++def neighbours(value, k):
++    """The k float32 neighbours below value, value itself, and the k above it."""
++    v = torch.tensor([value], dtype=torch.float32)
++    below, above = [v], [v]
++    lo = hi = v
++    for _ in range(k):
++        lo = torch.nextafter(lo, torch.tensor(-float("inf")))
++        hi = torch.nextafter(hi, torch.tensor(float("inf")))
++        below.append(lo)
++        above.append(hi)
++    return torch.cat(below + above)
++
++
++def parity_inputs(n=1 << 20):
++    """float32 inputs covering every branch of the aclnn tanh kernel and both of its bounds."""
++    g = torch.Generator().manual_seed(20261208)
++    m = n // 6
++    sign = torch.where(torch.rand(m, generator=g) < 0.5, -1.0, 1.0)
++    return torch.cat(
++        [
++            torch.rand(m, generator=g) * 2 * TH - TH,  # polynomial branch
++            (torch.rand(m, generator=g) * (SAT - TH) + TH) * sign,  # exp branch
++            (torch.rand(m, generator=g) * 91.5 + 8.5) * sign,  # around the saturation bound and beyond
++            (torch.randn(m, generator=g) * 4).to(torch.bfloat16).float(),  # a bf16 activation
++            torch.rand(m, generator=g) * 2e-6 - 1e-6,  # where libdevice.tanh returns 0
++            torch.tensor(
++                [
++                    0.0,
++                    -0.0,
++                    float("inf"),
++                    float("-inf"),
++                    float("nan"),
++                    TH,
++                    -TH,
++                    SAT,
++                    -SAT,
++                    torch.nextafter(torch.tensor(TH), torch.tensor(0.0)).item(),
++                    torch.nextafter(torch.tensor(SAT), torch.tensor(20.0)).item(),
++                ]
++            ),
++        ]
++    ).npu()
++
++
++def situ_glu(t, beta, linear_beta):
++    """The Kimi-K3 activation, as vllm writes it."""
++    gate, up = t.chunk(2, dim=-1)
++    gate = gate.float()
++    up = up.float()
++    gate = beta * torch.tanh(gate / beta) * torch.sigmoid(gate)
++    up = linear_beta * torch.tanh(up / linear_beta)
++    return (gate * up).to(t.dtype)
++
++
++class TestAclnnParityPointwise(TestCase):
++    def _compiled(self, fn, args, dynamic=False):
++        source_codes = []
++
++        def save_output_code(code):
++            source_codes.append(code)
++
++        compiled = torch.compile(
++            fn,
++            fullgraph=True,
++            dynamic=dynamic,
++            options={"npu_backend": "triton_experimental"},
++        )
++        try:
++            with (
++                config.patch("force_disable_caches", True),
++                config.patch("implicit_fallbacks", False),
++                mock.patch.object(
++                    GraphLowering, "save_output_code", save_output_code
++                ),
++            ):
++                torch._dynamo.reset()
++                out = compiled(*args)
++        finally:
++            torch._dynamo.reset()
++        # The wrapper embeds the fx graph as comment lines; strip them.
++        code = "\n".join(
++            line
++            for line in "\n".join(source_codes).splitlines()
++            if not line.lstrip().startswith("#")
++        )
++        return code, out
++
++    def assert_same_bits(self, ref, out):
++        """Every element has the bits eager produces; where eager gives NaN, NaN is enough."""
++        self.assertEqual(ref.dtype, out.dtype)
++        view = torch.int16 if ref.dtype in (torch.float16, torch.bfloat16) else torch.int32
++        ref, out = ref.cpu().contiguous(), out.cpu().contiguous()
++        differ = ref.view(view) != out.view(view)
++        differ &= ~(torch.isnan(ref) & torch.isnan(out))
++        if differ.any():
++            self.fail(f"{differ.sum().item()} of {ref.numel()} elements differ from eager")
++
++    def test_overrides_call_the_helpers_on_a5(self):
++        class Var:
++            """What an argument of a codegen override has to offer: a dtype and a name."""
++
++            def __init__(self, name, dtype=torch.float32):
++                self.name, self.dtype = name, dtype
++
++            def __str__(self):
++                return self.name
++
++        overrides = te_codegen.NPUTritonKernelOverrides
++        with mock.patch.object(device_props, "is_a5", return_value=True):
++            self.assertEqual(overrides.tanh(Var("tmp0")), "npu_triton_helpers.tanh(tmp0)")
++            self.assertEqual(overrides.sigmoid(Var("tmp0")), "npu_triton_helpers.sigmoid(tmp0)")
++            self.assertEqual(overrides.truediv(Var("tmp0"), Var("tmp1")), "npu_triton_helpers.truediv(tmp0, tmp1)")
++            # An integer numerator is not matched to eager; it keeps the upstream division.
++            for dtype in (torch.int32, torch.int64):
++                out = overrides.truediv(Var("tmp0", dtype), Var("tmp1"))
++                self.assertNotIn("npu_triton_helpers", out)
++                self.assertIn("/", out)
++        with mock.patch.object(device_props, "is_a5", return_value=False):
++            self.assertEqual(overrides.sigmoid(Var("tmp0")), "tl.sigmoid(tmp0)")
++            self.assertEqual(overrides.truediv(Var("tmp0"), Var("tmp1")), "(tmp0 / tmp1)")
++
++    @requires_a5
++    def test_tanh_is_bit_identical_to_eager(self):
++        x = parity_inputs()
++        code, out = self._compiled(lambda t: torch.tanh(t), (x,))
++        self.assertIn("npu_triton_helpers.tanh(", code)
++        self.assertNotIn("libdevice.tanh(", code)
++        self.assert_same_bits(torch.tanh(x), out)
++
++    @requires_a5
++    def test_tanh_fp16_bf16(self):
++        """The aclnn kernel casts to float32, computes, and rounds once at the end."""
++        x = parity_inputs(1 << 16)
++        for dtype in (torch.float16, torch.bfloat16):
++            xd = x.to(dtype)
++            _, out = self._compiled(lambda t: torch.tanh(t), (xd,))
++            self.assert_same_bits(torch.tanh(xd), out)
++
++    @requires_a5
++    def test_tanh_saturation_region_and_bounds(self):
++        """The helper has no saturation select, so from 9.0109 on the formula itself has to give 1.
++
++        Around 0.6 the polynomial and the exp branch hand over to each other, so each has to
++        match eager on its own side of the bound.
++        """
++        g = torch.Generator().manual_seed(7)
++        sign = torch.where(torch.rand(1 << 22, generator=g) < 0.5, -1.0, 1.0)
++        x = torch.cat(
++            [
++                (torch.rand(1 << 22, generator=g) * 91.5 + 8.5) * sign,  # |x| from 8.5 to 100
++                neighbours(SAT, 1024),
++                -neighbours(SAT, 1024),
++                neighbours(TH, 1024),
++                -neighbours(TH, 1024),
++            ]
++        ).npu()
++        _, out = self._compiled(lambda t: torch.tanh(t), (x,))
++        self.assert_same_bits(torch.tanh(x), out)
++
++    @requires_a5
++    def test_sigmoid_is_bit_identical_to_eager(self):
++        x = parity_inputs()
++        for fn in (lambda t: torch.sigmoid(t), lambda t: t * torch.sigmoid(t)):
++            code, out = self._compiled(fn, (x,))
++            self.assertIn("npu_triton_helpers.sigmoid(", code)
++            self.assert_same_bits(fn(x), out)
++
++    @requires_a5
++    def test_division_by_scalar_is_bit_identical_to_eager(self):
++        x = parity_inputs()
++        for divisor in (1.8548, 3.7, 0.1, 7.0, 2):
++            # A scalar given at run time (dynamic=True, as vLLM compiles) reaches Triton as a division.
++            code, out = self._compiled(lambda t, d: t / d, (x, divisor), dynamic=True)
++            self.assertIn("npu_triton_helpers.truediv(", code)
++            self.assert_same_bits(x / divisor, out)
++            # A scalar known at compile time is already lowered as a multiply by the rounded reciprocal.
++            _, out = self._compiled(lambda t, d: t / d, (x, divisor))
++            self.assert_same_bits(x / divisor, out)
++
++    @requires_a5
++    def test_integer_division_keeps_the_upstream_result(self):
++        # aclnn does not give the same bits for an integer numerator, so this case keeps what Inductor
++        # generates without the change: the tensor converted to float32 and then divided (multiplied by
++        # the reciprocal when the divisor is known at compile time).
++        import triton
++        import triton.language as tl
++
++        @triton.jit
++        def upstream_div(X, Y, n, b, BLOCK: tl.constexpr):
++            offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++            mask = offs < n
++            x = tl.load(X + offs, mask=mask, other=0)
++            tl.store(Y + offs, x.to(tl.float32) / b.to(tl.float32), mask=mask)
++
++        @triton.jit
++        def upstream_mul_reciprocal(X, Y, n, recip, BLOCK: tl.constexpr):
++            offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++            mask = offs < n
++            x = tl.load(X + offs, mask=mask, other=0)
++            tl.store(Y + offs, x.to(tl.float32) * recip, mask=mask)
++
++        block = 1024
++        for dtype in (torch.int32, torch.int64):
++            x = torch.arange(1 << 20, dtype=dtype).remainder(10007).npu()
++            grid = (x.numel() // block,)
++            # A scalar given at run time (dynamic=True) reaches Triton as a division.
++            code, out = self._compiled(lambda t, d: t / d, (x, 7), dynamic=True)
++            self.assertNotIn("npu_triton_helpers.truediv(", code)
++            self.assertEqual(out.dtype, torch.float32)
++            ref = torch.empty_like(out)
++            upstream_div[grid](x, ref, x.numel(), 7, BLOCK=block)
++            self.assert_same_bits(ref, out)
++            # A scalar known at compile time is lowered as a multiply by the reciprocal.
++            code, out = self._compiled(lambda t: t / 7, (x,))
++            self.assertNotIn("npu_triton_helpers.truediv(", code)
++            upstream_mul_reciprocal[grid](x, ref, x.numel(), 1.0 / 7, BLOCK=block)
++            self.assert_same_bits(ref, out)
++
++    @requires_a5
++    def test_situ_glu_is_bit_identical_to_eager(self):
++        g = torch.Generator().manual_seed(1)
++        x = ((torch.randn(4096, 9216, generator=g) * 4).to(torch.bfloat16)).npu()
++        for dynamic in (True, False):
++            _, out = self._compiled(situ_glu, (x, 1.8548, 1.0), dynamic=dynamic)
++            self.assert_same_bits(situ_glu(x, 1.8548, 1.0), out)
++
++
++if __name__ == "__main__":
++    run_tests()
+diff --git a/torch_npu/_inductor/triton_experimental/codegen/triton.py b/torch_npu/_inductor/triton_experimental/codegen/triton.py
+index 425ee24287..2cdb47936a 100644
+--- a/torch_npu/_inductor/triton_experimental/codegen/triton.py
++++ b/torch_npu/_inductor/triton_experimental/codegen/triton.py
+@@ -55,9 +55,11 @@ from torch._inductor.codegen.triton import (
+     TritonKernelOverrides,
+     TritonScheduling,
+     TritonSymbols,
++    get_dtype_handler,
+     is_sympy_integer_like,
+     is_welford_reduction,
+     log,
++    low_precision_fp_var,
+     maybe_upcast_float32,
+     texpr,
+ )
+@@ -2222,6 +2224,57 @@ class NPUTritonKernelOverrides(TritonKernelOverrides):
+         """
+         return f"npu_triton_helpers.log1p({x})"
+ 
++    @staticmethod
++    def tanh(x):
++        """aclnn ``Tanh`` with its fused multiply-adds on A5.
++
++        ``libdevice.tanh`` differs from eager by 1 ulp in about 38% of the
++        fp32 inputs and returns 0 below about 1e-8; npu_triton_helpers.tanh
++        follows the aclnn kernel and is bit-identical to it. Other devices
++        keep the upstream lowering.
++        Pinned by test/_inductor/triton_experimental/test_aclnn_parity_pointwise.py.
++        """
++        if not device_props.is_a5():
++            return TritonKernelOverrides.tanh(x)
++        return f"npu_triton_helpers.tanh({x})"
++
++    @staticmethod
++    def sigmoid(x):
++        """aclnn ``Sigmoid`` on A5, with the reciprocal rounded to float32.
++
++        ``tl.sigmoid`` equals eager only while its result is stored on its
++        own; when it feeds a multiply in the same kernel about a quarter of
++        the elements differ by 1 ulp (see npu_triton_helpers.sigmoid). Other
++        devices keep the upstream lowering.
++        """
++        if not device_props.is_a5():
++            return TritonKernelOverrides.sigmoid(x)
++        return f"npu_triton_helpers.sigmoid({x})"
++
++    @staticmethod
++    def truediv(x, y):
++        """Division by a scalar with the rounding of aclnn ``Divs`` on A5.
++
++        npu_triton_helpers.truediv tells a scalar divisor from a tensor when
++        the Triton kernel is compiled and multiplies by the rounded reciprocal
++        for the scalar case; a tensor divisor keeps the plain division. An
++        integer tensor keeps the upstream lowering as well: aclnn divides an
++        integer input by a third algorithm that none of the Triton forms tried
++        reproduces, and the reciprocal takes the result further from it.
++        lowering.py hands an integer numerator on as an integer for that case
++        (upstream would convert it to float32 first). Other devices keep the
++        upstream lowering.
++        """
++        dtype = getattr(x, "dtype", None)
++        if not device_props.is_a5() or (dtype is not None and not dtype.is_floating_point):
++            return TritonKernelOverrides.truediv(x, y)
++        out = f"npu_triton_helpers.truediv({x}, {y})"
++        if low_precision_fp_var(x) or low_precision_fp_var(y):
++            out_dtype = get_dtype_handler().truediv(x, y)
++            if out_dtype in (torch.float16, torch.float32):
++                out = f"{out}.to({triton_type(out_dtype)})"
++        return out
++
+     @staticmethod
+     def minimum(a, b):
+         return f"npu_triton_helpers.minimum({a}, {b})"
+diff --git a/torch_npu/_inductor/triton_experimental/lowering.py b/torch_npu/_inductor/triton_experimental/lowering.py
+index 77178fd552..e737781aa0 100644
+--- a/torch_npu/_inductor/triton_experimental/lowering.py
++++ b/torch_npu/_inductor/triton_experimental/lowering.py
+@@ -1011,6 +1011,54 @@ def _register_npu_inductor_fallbacks():  # noqa: F811
+     overwrite_lowering(torch.ops.aten.index.Tensor, npu_index,
+                        type_promotion_kind=None)
+     _register_dtype_aware_triton_routing()
++    _register_plain_division_for_integer_tensors()
++
++
++def _register_plain_division_for_integer_tensors():
++    """Keep the upstream result where an integer tensor is the numerator of a division.
++
++    aclnn divides an integer tensor by a third algorithm. The code generation
++    matches aclnn Divs (a multiply by the float32 reciprocal) for a floating
++    tensor, and for an integer numerator that form takes the result further
++    from eager than the plain division does. The code generator tells the two
++    apart by the dtype of the numerator, but torch's lowering of ``a / b``
++    converts integer operands to float32 first, and the conversion is only
++    emitted when the kernel is generated, which is after the lowering has
++    returned. So the integer tensor is kept here: the registered lowering of
++    aten.div is wrapped, and for an integer numerator and a scalar divisor
++    the integer tensor itself is divided. Triton converts it to float32 for
++    the division, the same operation upstream generates. A divisor that is a
++    constant is left to the upstream lowering: it becomes a multiply by the
++    reciprocal, where the division code generation is not involved.
++    """
++    from torch._inductor.ir import TensorBox
++    from torch._inductor.lowering import (
++        get_constant_value,
++        is_integer_type,
++        make_pointwise,
++        promote_constants,
++    )
++
++    original_lowering = lowerings.get(aten.div.Tensor)
++    if original_lowering is None or getattr(original_lowering, "_plain_division_for_integers", False):
++        return
++
++    def lowering_with_plain_division_for_integers(
++        a, b, *args, _original=original_lowering, **kwargs
++    ):
++        rounding_mode = kwargs.get("rounding_mode", args[0] if args else None)
++        if rounding_mode is not None or not is_integer_type(a) or isinstance(b, TensorBox):
++            return _original(a, b, *args, **kwargs)
++        divisor = promote_constants((b,), override_return_dtype=torch.float32)[0]
++        if get_constant_value(divisor) is not None:
++            return _original(a, b, *args, **kwargs)
++        # A pointwise node takes the dtype of its first input unless told otherwise.
++        return make_pointwise(
++            lambda x, y: ops.truediv(x, y), override_return_dtype=torch.float32
++        )(a, divisor)
++
++    lowering_with_plain_division_for_integers._plain_division_for_integers = True
++    lowerings[aten.div.Tensor] = lowering_with_plain_division_for_integers
+ 
+ 
+ # erf/log1p stay out: they are pre-existing GENERATE_LIST members, so the
+diff --git a/torch_npu/_inductor/triton_experimental/npu_triton_helpers.py b/torch_npu/_inductor/triton_experimental/npu_triton_helpers.py
+index 586f5952bf..f4c04abd7a 100644
+--- a/torch_npu/_inductor/triton_experimental/npu_triton_helpers.py
++++ b/torch_npu/_inductor/triton_experimental/npu_triton_helpers.py
+@@ -142,3 +142,81 @@ def log1p(x):
+     delta = tl.where(u - u == 0.0, delta, 0.0)
+     result = tl.log(u) + delta / tl.where(u == 0.0, 1.0, u)
+     return tl.where(x == 0.0, x, result)
++
++
++@triton.jit
++def tanh(x):
++    """aclnn ``Tanh`` on A5, step by step (CANN 9.3.0-beta.1,
++    ``ops_math/ascendc/tanh/arch35/tanh_dag.h``, ``TanhCoreCompute``).
++
++    The kernel evaluates, on ``x``,
++    ``x * (1 + x2 * (x2 * (x2 * (x2 * c0 + c1) + c2) + c3))`` with ``x2 = x * x``
++    below 0.6, ``1 - 2 / (exp(2 * |x|) + 1)`` from 0.6 up to 9.0109, and 1
++    beyond that, and ORs the sign bit of ``x`` into the result. The three
++    ``MulDstAdd`` steps of the polynomial are ``vmadd``, a fused multiply-add
++    with one rounding, so they are written with ``tl.math.fma``: with a
++    separate multiply and add the result differs from eager by 1 ulp in about
++    2% of the inputs below 0.6. ``libdevice.tanh`` is ``(e^(2x) - 1) / (e^(2x)
++    + 1)`` on ``x`` clipped to +-8.8 and differs from eager by 1 ulp in about
++    38% of the inputs, and it returns 0 below about 1e-8.
++
++    Everything is evaluated on ``|x|`` and the sign bit is attached at the end,
++    as the kernel does, which saves the two selects that would otherwise carry
++    the sign; a select costs several times a plain arithmetic op on A5. The
++    kernel selects 1 for ``|x| >= 9.0109``. That select is left out: from the
++    bound on, ``2 / (exp(2|x|) + 1)`` is at most half an ulp below 1, so
++    ``1 -`` it rounds to 1.0 (checked element by element on ``|x|`` in
++    [8.5, 100] and on the 1024 float32 neighbours on both sides of the bound).
++    Pinned by test/_inductor/triton_experimental/test_aclnn_parity_pointwise.py.
++    """
++    xf = x.to(tl.float32)
++    xb = xf.to(tl.int32, bitcast=True)
++    ax = (xb & 0x7FFFFFFF).to(tl.float32, bitcast=True)
++    x2 = ax * ax
++    p = x2 * 0.01573968306183815
++    p = p + (-0.05230396240949631)
++    p = tl.math.fma(p, x2, 0.13315297663211823)
++    p = tl.math.fma(p, x2, -0.33332768082618713)
++    p = p * x2
++    p = tl.math.fma(p, ax, ax)
++    e = tl.exp(ax * 2.0)
++    m = 1.0 - 2.0 / (e + 1.0)
++    out = tl.where(ax >= 0.6000000238418579, m, p)
++    out = (out.to(tl.int32, bitcast=True) | (xb & (-2147483648))).to(tl.float32, bitcast=True)
++    return out.to(x.dtype)
++
++
++@triton.jit
++def sigmoid(x):
++    """aclnn ``Sigmoid``, rounded to float32 before anything else uses the result.
++
++    ``tl.sigmoid`` is ``1 / (1 + exp(-x))``, and a Triton division multiplies
++    by the unrounded reciprocal. That equals eager as long as the result is
++    stored on its own, but once it feeds a multiply in the same kernel
++    (``x * sigmoid(x)``) the missing rounding shows and about a quarter of the
++    elements differ from eager by 1 ulp. The select hands the rounded quotient
++    on: the compiler cannot carry the division into the consumer's multiply.
++    ``libdevice.rcp_rn`` gives the same value but costs several divisions on
++    A5. NaN stays NaN through the other arm of the select.
++    """
++    xf = x.to(tl.float32)
++    d = 1.0 + tl.exp(-xf)
++    return tl.where(d == d, 1.0 / d, d).to(x.dtype)
++
++
++@triton.jit
++def truediv(x, y):
++    """``x / y`` with the rounding eager applies when ``y`` is a scalar.
++
++    aclnn ``Divs`` (tensor / scalar) multiplies by the reciprocal of the
++    scalar after rounding it to float32; a Triton division multiplies by the
++    unrounded reciprocal, and the two differ by 1 ulp in about two thirds of
++    the elements (measured with the divisor 1.8548). Tensor divided by tensor
++    is aclnn ``Div``, which is a third algorithm, so that case keeps the
++    plain division. ``y`` is a scalar, a one-element constant or a block; the
++    first two have one element.
++    """
++    if isinstance(y, tl.tensor) and y.numel > 1:
++        return x / y
++    y32 = y.to(tl.float32) if isinstance(y, tl.tensor) else tl.full([], y, tl.float32)
++    return x * (1.0 / y32)

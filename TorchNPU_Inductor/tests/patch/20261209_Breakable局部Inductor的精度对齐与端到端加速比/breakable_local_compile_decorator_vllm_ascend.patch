@@ -1,0 +1,290 @@
+diff --git a/vllm_ascend/compilation/torch_compile.py b/vllm_ascend/compilation/torch_compile.py
+new file mode 100644
+index 000000000..9c7a08d32
+--- /dev/null
++++ b/vllm_ascend/compilation/torch_compile.py
+@@ -0,0 +1,96 @@
++#
++# Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
++# This file is a part of the vllm-ascend project.
++#
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++#
++
++"""torch.compile for small functions, with the backend the engine was started with.
++
++Upstream vLLM compiles its small functions with ``backend=current_platform.simple_compile_backend``,
++which ``NPUPlatform`` sets to ``"eager"``. The functions decorated here follow
++``compilation_config.backend`` instead. Left empty, vLLM fills that field with the platform's
++default compile backend, which on NPU is vllm-ascend's own whole-model compiler and not a
++``torch.compile`` backend, so nothing is compiled;
++``--compilation-config '{"backend": "inductor"}'`` compiles them with Inductor. Under Breakable
++graphs the whole-model compilation is off (``CompilationMode.NONE``) and these functions are the
++only code it compiles.
++"""
++
++from __future__ import annotations
++
++import functools
++from collections.abc import Callable
++from typing import Any
++
++import torch
++from vllm.config import CompilationMode, VllmConfig, get_current_vllm_config_or_none
++from vllm.platforms import current_platform
++
++
++def _compile_backend(vllm_config: VllmConfig) -> str | None:
++    """The torch.compile backend such functions get under this engine; None runs them as written."""
++    compilation_config = vllm_config.compilation_config
++    if compilation_config.mode != CompilationMode.NONE:
++        return None  # the whole-model compilation is on and covers them
++    backend = compilation_config.backend
++    if backend in ("", "eager", current_platform.get_compile_backend()):
++        return None  # not requested: eager, or the platform default that vLLM fills in
++    return backend
++
++
++def torch_compile_requested() -> bool:
++    """Whether the engine being built compiles the functions decorated with :func:`torch_compile`.
++
++    The engine config is only visible while vLLM sets it (model construction, weight loading, the
++    profiling run), so call it there, as ``CustomOp`` does when it decides how to dispatch.
++    """
++    vllm_config = get_current_vllm_config_or_none()
++    return vllm_config is not None and _compile_backend(vllm_config) is not None
++
++
++def torch_compile(*, dynamic: bool = True, fullgraph: bool = True) -> Callable[..., Any]:
++    """Compile the function with the engine's backend; engines that ask for none run it as written.
++
++    The backend is not known when a module is imported, so the choice between the function as
++    written and its compiled version is made by the first call that sees an engine. It stands for
++    the calls that see no engine, which is the forward pass.
++
++    ``options`` deliberately has no ``maybe_disable_graph_partition()``: on NPU that option changes
++    the generated kernel of functions with a reduction, and the numerics of the functions decorated
++    here were checked without it.
++    """
++
++    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
++        compiled: dict[str, Callable[..., Any]] = {}  # the torch.compile wrapper, one per backend
++        call = fn  # what the wrapper runs: fn, or the compiled one
++        engine = None  # the engine config that choice was made for
++
++        @functools.wraps(fn)
++        def wrapper(*args: Any, **kwargs: Any) -> Any:
++            nonlocal call, engine
++            vllm_config = get_current_vllm_config_or_none()
++            if vllm_config is not None and vllm_config is not engine:
++                engine = vllm_config
++                backend = _compile_backend(vllm_config)
++                call = fn
++                if backend is not None:
++                    if backend not in compiled:
++                        compiled[backend] = torch.compile(fn, backend=backend, dynamic=dynamic, fullgraph=fullgraph)
++                    call = compiled[backend]
++            return call(*args, **kwargs)
++
++        return wrapper
++
++    return decorator
+diff --git a/tests/ut/compilation/test_torch_compile.py b/tests/ut/compilation/test_torch_compile.py
+new file mode 100644
+index 000000000..6c75d95a2
+--- /dev/null
++++ b/tests/ut/compilation/test_torch_compile.py
+@@ -0,0 +1,168 @@
++#
++# Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
++# This file is a part of the vllm-ascend project.
++#
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++#
++
++"""Unit tests for vllm_ascend.compilation.torch_compile.
++
++The engine is represented by a stub config with the two fields the switch reads, and torch.compile
++is replaced by a stub that records its arguments and answers "compiled", so these tests need
++neither an NPU nor a backend that is installed. The device test uses the real torch.compile with
++Inductor: it needs a real NPU and is skipped on the CPU-only runners.
++"""
++
++from __future__ import annotations
++
++import functools
++from collections.abc import Callable
++from types import SimpleNamespace
++from typing import Any
++
++import pytest
++import torch
++from vllm.config import CompilationMode, set_current_vllm_config
++from vllm.platforms import current_platform
++
++from vllm_ascend.compilation import torch_compile as torch_compile_module
++from vllm_ascend.compilation.torch_compile import torch_compile, torch_compile_requested
++
++INDUCTOR_CALL = dict(backend="inductor", dynamic=True, fullgraph=True)
++# The tests that look at how the decorator calls torch.compile replace it; this one stays real.
++REAL_TORCH_COMPILE = torch.compile
++
++
++def _engine_config(backend: str = "inductor", mode: CompilationMode = CompilationMode.NONE) -> Any:
++    return SimpleNamespace(compilation_config=SimpleNamespace(backend=backend, mode=mode))
++
++
++def _double(x: torch.Tensor) -> torch.Tensor:
++    return x * 2
++
++
++@torch_compile()
++def _double_leaf(x: torch.Tensor) -> torch.Tensor:
++    return x * 2
++
++
++@pytest.fixture
++def compiles(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
++    """Keyword arguments of every torch.compile call made by the module under test."""
++
++    def record(fn: Callable[..., Any], **kwargs: Any) -> Callable[..., Any]:
++        calls.append(kwargs)
++        return functools.wraps(fn)(lambda *args, **kw: "compiled")
++
++    calls: list[dict] = []
++    monkeypatch.setattr(torch_compile_module.torch, "compile", record)
++    return calls
++
++
++def test_eager_outside_an_engine(compiles: list[dict]):
++    assert not torch_compile_requested()
++    three = torch.tensor([3])
++    assert torch_compile()(_double)(three).item() == 6
++    assert _double_leaf(three).item() == 6
++    assert compiles == []
++
++
++def test_inductor_when_the_backend_is_requested(compiles: list[dict]):
++    wrapped = torch_compile()(_double)
++    assert wrapped(torch.tensor([3])).item() == 6  # before any engine: as written
++    with set_current_vllm_config(_engine_config()):
++        assert torch_compile_requested()
++        assert wrapped(torch.tensor([3])) == "compiled"
++    # The choice made while the engine was being built stands for the forward pass, which
++    # runs with no engine config visible.
++    assert wrapped(torch.tensor([3])) == "compiled"
++    assert compiles == [INDUCTOR_CALL]
++
++
++def test_eager_when_the_backend_is_eager(compiles: list[dict]):
++    wrapped = torch_compile()(_double)
++    with set_current_vllm_config(_engine_config(backend="eager")):
++        assert not torch_compile_requested()
++        assert wrapped(torch.tensor([3])).item() == 6
++    assert wrapped(torch.tensor([3])).item() == 6
++    assert compiles == []
++
++
++def test_eager_for_the_platform_default_backend(compiles: list[dict]):
++    # A launch without --compilation-config: vLLM has filled the backend with the platform's
++    # default, which on NPU is vllm-ascend's own whole-model compiler, unknown to torch.compile.
++    default = current_platform.get_compile_backend()
++    wrapped = torch_compile()(_double)
++    with set_current_vllm_config(_engine_config(backend=default)):
++        assert not torch_compile_requested()
++        assert wrapped(torch.tensor([3])).item() == 6
++    assert wrapped(torch.tensor([3])).item() == 6
++    assert compiles == []
++
++
++def test_eager_when_the_whole_model_is_compiled(compiles: list[dict]):
++    wrapped = torch_compile()(_double)
++    with set_current_vllm_config(_engine_config(mode=CompilationMode.VLLM_COMPILE)):
++        assert not torch_compile_requested()
++        assert wrapped(torch.tensor([3])).item() == 6
++    assert wrapped(torch.tensor([3])).item() == 6
++    assert compiles == []
++
++
++def test_the_choice_follows_the_latest_engine(compiles: list[dict]):
++    wrapped = torch_compile()(_double)
++    with set_current_vllm_config(_engine_config()):
++        assert wrapped(torch.tensor([3])) == "compiled"
++    with set_current_vllm_config(_engine_config(backend="eager")):
++        assert wrapped(torch.tensor([3])).item() == 6
++    assert wrapped(torch.tensor([3])).item() == 6
++    with set_current_vllm_config(_engine_config(backend="another_backend")):
++        assert wrapped(torch.tensor([3])) == "compiled"
++    with set_current_vllm_config(_engine_config()):
++        # Each backend gets its wrapper once.
++        assert wrapped(torch.tensor([3])) == "compiled"
++    assert compiles == [INDUCTOR_CALL, dict(backend="another_backend", dynamic=True, fullgraph=True)]
++
++
++def test_wrapper_keeps_the_function_name():
++    assert _double_leaf.__name__ == "_double_leaf"
++
++
++def test_leaf_is_transparent_to_the_model_level_compile():
++    # With the whole-model compilation on (mode != NONE) vLLM traces the forward with
++    # fullgraph=True. The decorated function then runs as written inside that trace: no graph
++    # break, and no compile of its own. (With mode NONE vLLM does not wrap the forward at all.)
++    def caller(x: torch.Tensor) -> torch.Tensor:
++        return _double_leaf(x) + 1
++
++    compiled = REAL_TORCH_COMPILE(caller, backend="eager", dynamic=True, fullgraph=True)
++    x = torch.tensor([3])
++    assert compiled(x).item() == 7  # the regular forward pass: no engine config visible
++    with set_current_vllm_config(_engine_config(mode=CompilationMode.VLLM_COMPILE)):
++        assert compiled(x).item() == 7
++
++
++@pytest.mark.skipif(not torch.npu.is_available(), reason="NPU is not available")
++def test_compiled_leaf_matches_eager_on_npu(tmp_path, monkeypatch):
++    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
++    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "triton"))
++    # What the NPU platform sets for an engine whose backend is inductor.
++    monkeypatch.setenv("TORCHINDUCTOR_NPU_BACKEND", "triton_experimental")
++    torch.npu.set_device(0)
++    x = torch.randn(64, 256, dtype=torch.bfloat16, device="npu")
++    torch.npu.synchronize()
++    with set_current_vllm_config(_engine_config()):
++        out = _double_leaf(x)
++    torch.npu.synchronize()
++    torch.testing.assert_close(out, _double(x), rtol=0, atol=0)
+diff --git a/vllm_ascend/platform.py b/vllm_ascend/platform.py
+index b0dcf8b58..5c63ae06c 100644
+--- a/vllm_ascend/platform.py
++++ b/vllm_ascend/platform.py
+@@ -600,7 +600,8 @@ class NPUPlatform(Platform):
+         if envs_vllm.VLLM_USE_BREAKABLE_CUDAGRAPH:
+             logger.warning_once(
+                 "VLLM_USE_BREAKABLE_CUDAGRAPH wins over compilation_config.backend='inductor': "
+-                "compilation mode forced to NONE and the inductor track is inert. "
++                "compilation mode forced to NONE and the inductor track is inert; only leaf "
++                "functions decorated with torch_compile are compiled. "
+                 "Set VLLM_USE_BREAKABLE_CUDAGRAPH=0 to use the track.",
+                 scope="process",
+             )
