@@ -1,6 +1,6 @@
 # Inductor 捕获 1024 测试汇总（2026-11-28）
 
-> 当前状态：15 个条目（14 个 TP1 模型 + Qwen3.8-27B-W8A8 的 TP2）全部完成，每个模型 2 轮 default → Inductor 交错，共 180 个"模型 × 负载 × 轮次"单元，其中 7 个低于阈值，全部集中在三个 0.8B/0.6B 小模型。DeepSeek-V4.1-Flash-1017 按官方 950DT DP8/TP1/EP8 参数共尝试 6 次（3 组官方/降配参数 + 3 组诊断参数），全部在引擎第一次 dummy run 的 MoE 分发算子 tiling 阶段失败，未进入服务。本批 torch_npu 已重建为用户 2026-11-27 的提交 `ddd0c9fb46`。
+> 当前状态：15 个条目（14 个 TP1 模型 + Qwen3.8-27B-W8A8 的 TP2）全部完成，每个模型 2 轮 default → Inductor 交错，共 180 个"模型 × 负载 × 轮次"单元，其中 7 个低于阈值，全部集中在三个 0.8B/0.6B 小模型。Qwen3.8-27B-W8A8-TP2、Qwen3.6-35B-A3B-W8A8-MXFP8、Qwen2.5-VL-7B-Instruct 另做了补充复测（跨批次 3 轮以上），这三个模型的结论以"补充复测"一节为准。DeepSeek-V4.1-Flash-1017 按官方 950DT DP8/TP1/EP8 参数共尝试 6 次（3 组官方/降配参数 + 3 组诊断参数），全部在引擎第一次 dummy run 的 MoE 分发算子 tiling 阶段失败，未进入服务。本批 torch_npu 已重建为用户 2026-11-27 的提交 `ddd0c9fb46`。
 
 ## 执行摘要
 
@@ -12,6 +12,7 @@
 - Qwen3.8-27B-W8A8 的 TP2 与 TP1 都在阈值内；TP2 的 Inductor 加速比（吞吐 1.000–1.035、TPOT 1.006–1.028、TTFT 0.995–1.057）与 TP1 处于同一区间。
 - Qwen3.8-27B 首次运行在第 2 轮 Inductor 的 ShareGPT QPS1 负载出现 1/200 请求断连（`Connection reset by peer`），性能脚本对请求不完整返回非零，任务中止；独立重试复用缓存后 2 轮全部完整，下表采用重试结果。此前中止的 3 轮批次（`_02`）中 Qwen3.6-35B-A3B-W8A8-MXFP8 也出现过同类断连（第 1 轮 default QPS4，199/200）。
 - DeepSeek-V4.1-Flash-1017：共享内存扩到 512G 后 Engram 主机表注册通过，8 个 DP rank 权重加载成功（每卡 45.26 GiB，约 228 秒），随后在 `profile_run` 的 MoE 分发算子 `MoeDistributeDispatchV3` 上报 CANN `EZ1008`（tiling 失败，`Get WinSize failed`）。去掉 `additional-config`、恢复默认 `max-num-batched-tokens`、`max-num-seqs` 改为 32 三组诊断都是同一错误。这是当前容器 CANN 9.2.0 + vllm-ascend `0e82ba34` 上 DP8/TP1/EP8 路径的启动阻塞，不是上下文长度或显存问题。
+- 补充复测（三个模型跨批次 3 轮以上，见"补充复测"一节）：Qwen2.5-VL-7B-Instruct 的 ShareGPT QPS16 和 QPSinf 收益确认，吞吐 +4.2% 和 +5.3%；Qwen3.8-27B-W8A8-TP2 的 ShareGPT QPS16 收益确认，吞吐 +3.4%、TPOT +3.5%；Qwen3.6-35B-A3B-W8A8-MXFP8 六个负载的 TPOT 三轮全部为正（+0.4% 到 +5.7%）。
 - 原始结果：服务器 `results/perf_cap1024_20261128_03/`；本地 `server-results/benchmark/20261128_perf_cap1024_rerun_03/`（不含 cache）。
 
 ## 环境与缓存
@@ -238,6 +239,88 @@
 | Qwen3.8-27B | ShareGPT QPSinf | 0.999/1.001/0.995 | 1.005/1.007/1.003 |
 | Qwen3.8-27B | 随机 8192/1024 | 0.983/0.999/0.894 | 1.007/1.010/0.987 |
 | Qwen3.8-27B | 随机 32768/1024 | 0.964/0.976/0.923 | 1.004/1.003/1.011 |
+## 补充复测：三个模型加测到 3 轮以上
+
+本节给三个模型补充 3 轮以上的数据。Qwen3.8-27B-W8A8-TP2 和 Qwen3.6-35B-A3B-W8A8-MXFP8 在本批的两轮加速比在 +1% 到 +3.5% 之间，需要更多轮次来确认；Qwen2.5-VL-7B-Instruct 只补 ShareGPT 的两个负载。其余 12 个条目沿用两轮的结果。
+
+- 范围：Qwen3.8-27B-W8A8-TP2 和 Qwen3.6-35B-A3B-W8A8-MXFP8 跑全部 6 个负载；Qwen2.5-VL-7B-Instruct 只跑 ShareGPT QPS16 和 QPSinf，这两个负载的 TPOT 收益最明显。
+- 配置与本批相同：捕获上限 1024，每轮 default → Inductor，Inductor 第 1 轮 cold、之后 warm，每个负载的请求数不变。benchmark 脚本副本是 `benchmark_20261128_v10`：与本批的 `_v8` 相比，`performance.py`、`server.py` 等 9 个文件哈希相同，`run_performance.sh` 只多了一个 `--load-retries` 选项（负载请求不完整时在同一服务上重跑，默认 2 次），`runtime.py` 只改了空闲卡判定。复测批次里没有触发过负载重跑，110 份结果文件的请求全部完整。
+- 批次：`_08`（14:52 启动）里 Qwen3.8-27B-W8A8-TP2 三轮完整；`_10`（16:40 启动）里 Qwen2.5-VL-7B-Instruct 三轮完整。`_04` 到 `_07` 是调度脚本调试期间中止的批次，`_09` 是 Qwen3.6-35B-A3B-W8A8-MXFP8 的单独重跑（服务启动失败），都不进入本报告。
+- 卡是否干净，以每次服务启动时日志里的 `Available KV cache memory` 判断。显存利用率固定为 0.8，这个值只随卡上别的进程的占用变化；干净卡上的参照值与本批一致：Qwen3.8-27B-W8A8-TP2 56.64 GiB，Qwen2.5-VL-7B-Instruct 52.18 GiB（Inductor 52.15 GiB），Qwen3.6-35B-A3B-W8A8-MXFP8 34.55 GiB（Inductor 34.53 GiB）。
+  - Qwen3.8-27B-W8A8-TP2：`_08` 六次启动都是 56.64 GiB（Inductor 第 1 轮 56.61 GiB）。
+  - Qwen2.5-VL-7B-Instruct：`_10` 六次启动是 52.15 到 52.18 GiB。
+  - Qwen3.6-35B-A3B-W8A8-MXFP8：`_08` 第 1 轮的两次启动与本批一致；第 2 轮 default 启动时只剩 8.28 GiB（别的进程占了约 26 GB，KV cache 缩到约四分之一），第 2 轮 Inductor 是 34.55 GiB；第 3 轮 default 是 −0.96 GiB，服务启动失败。所以只采用第 1 轮。第 2 轮的加速比（TPOT +0.9% 到 +2.7%）方向与干净轮次一致，没有朝 Inductor 有利的方向偏，但不作为依据。
+  - Qwen2.5-VL-7B-Instruct 在 `_08` 里也因同样的原因失败（default 12.53 GiB，Inductor −3.33 GiB），`_10` 是它的重跑。
+- 判定规则：各轮加速比同向，且轮间波动小于收益本身，才算确认；同向轮数不足，或波动范围盖过收益的，记为不确认。
+- 下表是各轮加速比的均值，方括号内是各轮的最小值和最大值；default → Inductor 一栏是各轮的均值。加速比均以 Inductor 相对 default 计算，小于 0.95 用斜体、大于 1.05 用粗体。
+
+### Qwen3.8-27B-W8A8-TP2（本批 2 轮 + `_08` 3 轮）
+
+| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 同向轮数（吞吐/TPOT/TTFT） |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| ShareGPT QPS1 | 5 | 251.7 → 251.8 | 14.102 → 14.404 | 208.1 → 205.1 | 1.000 [1.000, 1.000] | 0.984 [0.853, 1.019] | 1.016 [0.950, 1.043] | 5/4/4 |
+| ShareGPT QPS4 | 5 | 813.1 → 813.9 | 33.978 → 33.825 | 4534.2 → 4513.0 | 1.001 [0.994, 1.010] | 1.005 [0.994, 1.017] | 1.004 [0.923, 1.082] | 2/2/2 |
+| ShareGPT QPS16 | 5 | 1080.7 → 1116.9 | 26.217 → 25.326 | 14586.3 → 13920.4 | 1.034 [1.006, 1.060] | 1.035 [1.022, 1.063] | 1.048 [0.994, 1.098] | 5/5/4 |
+| ShareGPT QPSinf | 5 | 1537.8 → 1551.3 | 17.991 → 17.846 | 13817.4 → 13681.5 | 1.009 [0.997, 1.018] | 1.008 [0.997, 1.018] | 1.010 [0.996, 1.019] | 4/4/4 |
+| 随机 8192/1024 | 5 | 427.0 → 430.1 | 16.027 → 15.823 | 2778.7 → 2846.9 | 1.007 [1.005, 1.009] | 1.013 [1.008, 1.021] | 0.976 [0.925, 1.003] | 5/5/3 |
+| 随机 32768/1024 | 5 | 199.5 → 200.3 | 31.160 → 30.941 | 9127.8 → 9192.1 | 1.004 [1.003, 1.005] | 1.007 [1.005, 1.009] | 0.993 [0.987, 1.002] | 5/5/2 |
+
+### Qwen3.6-35B-A3B-W8A8-MXFP8（本批 2 轮 + `_08` 第 1 轮）
+
+| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 同向轮数（吞吐/TPOT/TTFT） |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| ShareGPT QPS1 | 3 | 253.1 → 253.1 | 8.598 → 8.467 | 65.488 → 61.556 | 1.000 [1.000, 1.000] | 1.016 [1.007, 1.023] | **1.064 [1.013, 1.125]** | 3/3/3 |
+| ShareGPT QPS4 | 3 | 966.3 → 968.2 | 14.328 → 13.770 | 82.429 → 74.625 | 1.002 [1.001, 1.003] | 1.041 [1.028, 1.057] | **1.105 [1.087, 1.141]** | 3/3/3 |
+| ShareGPT QPS16 | 3 | 1561.9 → 1615.6 | 18.425 → 17.815 | 7872.1 → 7384.5 | 1.034 [1.032, 1.038] | 1.034 [1.031, 1.038] | **1.066 [1.063, 1.071]** | 3/3/3 |
+| ShareGPT QPSinf | 3 | 1774.6 → 1823.7 | 16.144 → 15.825 | 11839.0 → 11473.6 | 1.028 [1.024, 1.033] | 1.020 [1.016, 1.024] | 1.032 [1.028, 1.038] | 3/3/3 |
+| 随机 8192/1024 | 3 | 662.2 → 668.3 | 11.245 → 11.135 | 858.3 → 857.4 | 1.009 [1.004, 1.012] | 1.010 [1.004, 1.014] | 1.001 [0.985, 1.016] | 3/3/2 |
+| 随机 32768/1024 | 3 | 380.4 → 383.8 | 17.659 → 17.468 | 3427.2 → 3430.4 | 1.009 [1.008, 1.010] | 1.011 [1.007, 1.015] | 0.999 [0.978, 1.026] | 3/3/1 |
+
+### Qwen2.5-VL-7B-Instruct（本批 2 轮 + `_10` 3 轮）
+
+| 负载 | 轮数 | 吞吐 (tokens/s) | TPOT (ms) | TTFT (ms) | 吞吐加速比 | TPOT 加速比 | TTFT 加速比 | 同向轮数（吞吐/TPOT/TTFT） |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| ShareGPT QPS16 | 5 | 2950.0 → 3073.6 | 9.452 → 9.027 | 1513.7 → 1243.5 | 1.042 [1.032, 1.052] | 1.047 [1.034, 1.057] | **1.220 [1.139, 1.291]** | 5/5/5 |
+| ShareGPT QPSinf | 5 | 3169.2 → 3337.9 | 8.831 → 8.351 | 6677.7 → 6290.7 | **1.053 [1.033, 1.071]** | **1.058 [1.039, 1.072]** | **1.062 [1.022, 1.123]** | 5/5/5 |
+
+### 结论
+
+#### Qwen3.8-27B-W8A8-TP2
+
+- 确认的收益：ShareGPT QPS16 吞吐 +3.4%、TPOT +3.5%，五轮全部为正。五轮 default 的吞吐都不超过 1098.7 tok/s，Inductor 有四轮在 1114 tok/s 以上，剩下的一轮是冷编译轮（1093.7 tok/s）；TPOT 上 Inductor 最大 25.51 ms，default 最小 25.61 ms，两边不重叠。
+- 小收益，同样确认：随机 8192/1024 吞吐 +0.7%、TPOT +1.3%，随机 32768/1024 吞吐 +0.4%、TPOT +0.7%，五轮全部为正。
+- 无差异：ShareGPT QPS4，吞吐 +0.1%。
+- 不确认：ShareGPT QPSinf 吞吐 +0.9%，四轮为正，但 default 自身五轮就相差 1.9%。ShareGPT QPS1 的吞吐由请求速率限定，只看 TPOT，四轮 +1.4% 到 +1.9%，`_08` 第 2 轮的 Inductor 是离群值（见下一条），去掉后均值 +1.6%。TTFT 没有可下结论的负载。
+- ShareGPT QPS1 离群轮：逐请求 TPOT 中位数 16.04 ms，其他四次是 13.56 到 13.67 ms；慢请求在整轮 203 秒里均匀分布，是整轮变慢而不是某一段卡顿。同一份编译产物在第 1、3 轮都是 13.9 ms，所以不是 Inductor 代码路径本身变慢。那一轮运行时同一台机器上 Qwen3.6-35B-A3B-W8A8-MXFP8 的任务正在启动服务，最可能是外部干扰，但无法证实。
+
+#### Qwen3.6-35B-A3B-W8A8-MXFP8
+
+- 确认的收益：6 个负载的 TPOT 三轮全部为正（+0.4% 到 +5.7%）；ShareGPT QPS16 吞吐 +3.4%，QPSinf 吞吐 +2.8%。
+- TTFT：三个处于排队状态的 ShareGPT 负载三轮全部为正（QPS4 +8.7% 到 +14.1%，QPS16 +6.3% 到 +7.1%，QPSinf +2.8% 到 +3.8%）；两个随机负载方向不一，不确认。
+
+#### Qwen2.5-VL-7B-Instruct
+
+- 两个负载的收益都确认：ShareGPT QPS16 吞吐 +4.2%、TPOT +4.7%、TTFT +22.0%；ShareGPT QPSinf 吞吐 +5.3%、TPOT +5.8%、TTFT +6.2%。
+- 五轮里两条路径的取值范围完全不重叠：QPS16 吞吐 default 2945.7 到 2957.5 tok/s，Inductor 3046.8 到 3097.8 tok/s；QPS16 TPOT default 9.44 到 9.47 ms，Inductor 8.95 到 9.13 ms。
+- QPS16 上 TTFT 的改善（五轮 +13.9% 到 +29.1%）明显大于 TPOT。
+
+#### TPOT 的拆分：纯 decode 步与混合步
+
+TPOT 是请求存活期间所有引擎步的平均时长，不等于 decode 步。用压测保存的逐请求 ITL 可以把两者拆开：ITL 中位数是纯 decode 步，ITL 尖峰是有新请求接入的混合步。脚本 `server-scripts/benchmark-diagnosis/20261128_step_decomposition/step_decomposition.py`，结果 `server-results/benchmark/20261128_step_decomposition.md`。
+
+| 模型 | 负载 | 纯 decode 步（ITL 中位数） | 混合步（单 prompt 步的中位数） |
+|---|---|---|---|
+| Qwen2.5-VL-7B-Instruct | ShareGPT QPS16 | 8.14 → 7.62 ms（−6.4%） | 约 32 ms，两条路径相同 |
+| Qwen3.6-35B-A3B-W8A8-MXFP8 | ShareGPT QPS16 | 15.7 → 15.6 ms（−0.7%） | 51～52 → 47 ms |
+| Qwen3.8-27B-W8A8-TP2 | ShareGPT QPS16 | 16.56 → 16.49 ms（−0.5%） | 约 250 ms，两条路径相近 |
+
+- Qwen2.5-VL-7B-Instruct：TPOT 收益就是 decode 步变快，对应收益点 C。
+- Qwen3.6-35B-A3B-W8A8-MXFP8：decode 步没变，收益来自混合步，每步少 4～5 ms，混合步步数相同。
+- Qwen3.8-27B-W8A8-TP2：decode 步没变；混合步每步约 250 ms、Host 受限，Inductor 轨道每轮花在混合步上的总时间少 1%～13%，来自步数或步长的小变化。
+- QPS16 的 TTFT 由排队主导（并发到了 `max_num_seqs` = 32 的上限），TTFT 的改善幅度因此大于 TPOT，与 prefill 步的降幅没有直接关系。
+
+现有 profile 看不到 Qwen3.6-35B-A3B-W8A8-MXFP8 混合步里那 4～5 ms 出在哪一段，需要专门采固定组成的混合步。详见分析报告第 8 节。
+
 ## DeepSeek-V4.1-Flash-1017
 
 - 触发：15 个条目结束后 8 卡全部空闲，`/dev/shm` 从 16G 临时扩到 512G（官方示例要求 `--shm-size=512g`），结束后已恢复 16G。
@@ -269,9 +352,9 @@ A–C 在 `deepseek.sh` 中自动执行，D–F 在 `deepseek_diag.sh` 中执行
 
 ## 完整性检查
 
-- 15 个条目逐一断言：12 份 compare JSON、两条路径捕获上限 1024、Inductor 证据 2/2（backend=inductor、`mode=VLLM_COMPILE`、编译产物非空），共 {len(ev_rows)} 份证据全部通过。
+- 15 个条目逐一断言：12 份 compare JSON、两条路径捕获上限 1024、Inductor 证据 2/2（backend=inductor、`mode=VLLM_COMPILE`、编译产物非空），共 30 份证据全部通过。
 - 360 组负载的 `completed == num_prompts` 且 `failed == 0`；进入本报告的条目最终返回码均为 0（Qwen3.8-27B 采用重试结果）。
-- 每份报告的中位数和最小/最大值来自 2 轮，不能把单轮波动解释为稳定收益；多模态模型只使用文本负载。
+- 每份报告的中位数和最小/最大值来自 2 轮，不能把单轮波动解释为稳定收益；Qwen3.8-27B-W8A8-TP2、Qwen3.6-35B-A3B-W8A8-MXFP8、Qwen2.5-VL-7B-Instruct 经补充复测达到 3 轮以上，以"补充复测"一节的结论为准；多模态模型只使用文本负载。
 - 结束时 8 张卡 HBM 回到约 4.8 GB 基线，无本任务残留进程，`/dev/shm` 恢复 16G。
 
 ## 文件位置
@@ -281,6 +364,9 @@ A–C 在 `deepseek.sh` 中自动执行，D–F 在 `deepseek_diag.sh` 中执行
 | 服务器结果（含 cache） | `/home/z00896543/validation/214build_20261120_1546/results/perf_cap1024_20261128_03/` |
 | 本地结果（不含 cache） | `server-results/benchmark/20261128_perf_cap1024_rerun_03/`，含 `summary.json`、`SUMMARY_perf.md`、各条目目录、`logs/`、`scripts_snapshot/`、`rebuild_torch_npu/` |
 | 调度脚本 | `server-scripts/benchmark-runs/20261128_perf_cap1024_rerun/` |
+| 补充复测结果（服务器，含 cache） | `results/perf_cap1024_20261128_08/`、`results/perf_cap1024_20261128_10/` |
+| 补充复测结果（本地，不含 cache） | `server-results/benchmark/20261128_perf_cap1024_recheck_08/`、`server-results/benchmark/20261128_perf_cap1024_recheck_10/`，各含 `summary.json`、`SUMMARY_perf.md`、`logs/` |
+| 补充复测调度脚本 | `server-scripts/benchmark-runs/20261128_perf_cap1024_recheck/`（`_08`），`server-scripts/benchmark-runs/20261128_perf_cap1024_recheck_vl/jobs.txt`（`_10` 的任务清单） |
 | torch_npu 重建脚本 | `server-scripts/a5/20261128_torch_npu_rebuild/rebuild_torch_npu.sh` |
 | benchmark 脚本改动 | InfraDocs 提交 `f1ff340`、`6f98b6e`（`doc/InfraDocs/TorchNPU_Inductor/tests/benchmark/`） |
 
