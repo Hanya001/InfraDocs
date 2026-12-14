@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="490" viewBox="0 0 1000 490" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" text-anchor="middle" font-size="19" fill="#142f4a">
+<title>NPU Worker 的模型编译与执行</title>
+<rect width="1000" height="490" fill="#fff"/><rect x="235" y="14" width="530" height="460" fill="#f4f8fc" stroke="#315a7d" stroke-width="2"/><text x="500" y="51" font-weight="bold">NPU Worker 的模型编译与执行</text>
+<g transform="translate(112 156)" stroke="#274d70" stroke-width="3" fill="none" stroke-linecap="round"><circle cy="-46" r="14"/><path d="M0 -32V11M-28 -16H28M-22 43L0 11L22 43"/></g><text x="112" y="234">部署人员</text>
+<g transform="translate(888 345)" stroke="#274d70" stroke-width="3" fill="none" stroke-linecap="round"><circle cy="-46" r="14"/><path d="M0 -32V11M-28 -16H28M-22 43L0 11L22 43"/></g><text x="888" y="423">vLLM 调度器</text>
+<path d="M140 140 L310 110" fill="none" stroke="#466279" stroke-width="2"/><ellipse cx="500" cy="110" rx="190" ry="38" fill="white" stroke="#2264a1" stroke-width="2"/><text x="500" y="117">M1　选择编译后端并启动模型</text>
+<path d="M140 140 L310 204" fill="none" stroke="#466279" stroke-width="2"/><ellipse cx="500" cy="204" rx="190" ry="38" fill="white" stroke="#2264a1" stroke-width="2"/><text x="500" y="211">M2　重启后恢复可用的编译结果</text>
+<path d="M860 329 L690 298" fill="none" stroke="#466279" stroke-width="2"/><ellipse cx="500" cy="298" rx="190" ry="38" fill="white" stroke="#00796d" stroke-width="2"/><text x="500" y="305">M3　执行预填充并写入 KV 缓存</text>
+<path d="M860 329 L690 392" fill="none" stroke="#466279" stroke-width="2"/><ellipse cx="500" cy="392" rx="190" ry="38" fill="white" stroke="#00796d" stroke-width="2"/><text x="500" y="399">M4　按批次大小执行解码</text>
+</svg>

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 444" width="1120" height="444" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>归因实验　｜　一次只改变一个条件</title>
+<rect width="100%" height="100%" rx="16" fill="#f6f8fc"/>
+<text x="28" y="44" font-size="26" font-weight="700" fill="#132f50">归因实验　｜　一次只改变一个条件</text>
+<rect x="24" y="68" width="162" height="96" rx="9" fill="#20539b"/>
+<text x="40" y="100" font-size="16" font-weight="500" fill="#fff">01</text>
+<text x="40" y="136" font-size="20" font-weight="700" fill="#fff">捕获影响</text>
+<rect x="208" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="106" font-size="19" font-weight="700" fill="#20539b">E · eager</text>
+<text x="221" y="138" font-size="16" font-weight="500" fill="#344d64">不捕获，不请求局部编译</text>
+<path d="M489 116h18m-6 -6 6 6 -6 6" stroke="#20539b" stroke-width="2" fill="none"/>
+<rect x="513" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="106" font-size="19" font-weight="700" fill="#20539b">B · Breakable</text>
+<text x="526" y="138" font-size="16" font-weight="500" fill="#344d64">启用断点与图重放</text>
+<path d="M794 116h18m-6 -6 6 6 -6 6" stroke="#20539b" stroke-width="2" fill="none"/>
+<rect x="818" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="106" font-size="19" font-weight="700" fill="#20539b">比较 E 与 B</text>
+<text x="831" y="138" font-size="16" font-weight="500" fill="#344d64">识别捕获本身的数值差异</text>
+<rect x="24" y="188" width="162" height="96" rx="9" fill="#08776c"/>
+<text x="40" y="220" font-size="16" font-weight="500" fill="#fff">02</text>
+<text x="40" y="256" font-size="20" font-weight="700" fill="#fff">局部编译</text>
+<rect x="208" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="226" font-size="19" font-weight="700" fill="#08776c">B · 原函数</text>
+<text x="221" y="258" font-size="16" font-weight="500" fill="#344d64">固定断点和捕获上限</text>
+<path d="M489 236h18m-6 -6 6 6 -6 6" stroke="#08776c" stroke-width="2" fill="none"/>
+<rect x="513" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="226" font-size="19" font-weight="700" fill="#08776c">L · 编译候选</text>
+<text x="526" y="258" font-size="16" font-weight="500" fill="#344d64">只替换指定的张量函数</text>
+<path d="M794 236h18m-6 -6 6 6 -6 6" stroke="#08776c" stroke-width="2" fill="none"/>
+<rect x="818" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="226" font-size="19" font-weight="700" fill="#08776c">比较 B 与 L</text>
+<text x="831" y="258" font-size="16" font-weight="500" fill="#344d64">定位第一个发生变化的张量</text>
+<rect x="24" y="308" width="162" height="96" rx="9" fill="#87491a"/>
+<text x="40" y="340" font-size="16" font-weight="500" fill="#fff">03</text>
+<text x="40" y="376" font-size="20" font-weight="700" fill="#fff">缓存影响</text>
+<rect x="208" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="346" font-size="19" font-weight="700" fill="#87491a">L · 常规复用</text>
+<text x="221" y="378" font-size="16" font-weight="500" fill="#344d64">记录首次编译顺序和形状</text>
+<path d="M489 356h18m-6 -6 6 6 -6 6" stroke="#87491a" stroke-width="2" fill="none"/>
+<rect x="513" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="346" font-size="19" font-weight="700" fill="#87491a">S · 隔离实验</text>
+<text x="526" y="378" font-size="16" font-weight="500" fill="#344d64">独立准备不同位置的内核</text>
+<path d="M794 356h18m-6 -6 6 6 -6 6" stroke="#87491a" stroke-width="2" fill="none"/>
+<rect x="818" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="346" font-size="19" font-weight="700" fill="#87491a">比较 L 与 S</text>
+<text x="831" y="378" font-size="16" font-weight="500" fill="#344d64">检查选用的内核及分步延迟</text>
+</svg>

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 444" width="1120" height="444" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>三组独立实验　｜　同一份模型与输入清单</title>
+<rect width="100%" height="100%" rx="16" fill="#f6f8fc"/>
+<text x="28" y="44" font-size="26" font-weight="700" fill="#132f50">三组独立实验　｜　同一份模型与输入清单</text>
+<rect x="24" y="68" width="162" height="96" rx="9" fill="#20539b"/>
+<text x="40" y="100" font-size="16" font-weight="500" fill="#fff">01</text>
+<text x="40" y="136" font-size="20" font-weight="700" fill="#fff">数值正确性</text>
+<rect x="208" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="106" font-size="19" font-weight="700" fill="#20539b">同精度 eager</text>
+<text x="221" y="138" font-size="16" font-weight="500" fill="#344d64">固定权重、KV 类型与提示词</text>
+<path d="M489 116h18m-6 -6 6 6 -6 6" stroke="#20539b" stroke-width="2" fill="none"/>
+<rect x="513" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="106" font-size="19" font-weight="700" fill="#20539b">Inductor 生成</text>
+<text x="526" y="138" font-size="16" font-weight="500" fill="#344d64">比较相同上下文中的输出</text>
+<path d="M794 116h18m-6 -6 6 6 -6 6" stroke="#20539b" stroke-width="2" fill="none"/>
+<rect x="818" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="106" font-size="19" font-weight="700" fill="#20539b">首个差异与任务分数</text>
+<text x="831" y="138" font-size="16" font-weight="500" fill="#344d64">保存候选概率与逐题预测</text>
+<rect x="24" y="188" width="162" height="96" rx="9" fill="#08776c"/>
+<text x="40" y="220" font-size="16" font-weight="500" fill="#fff">02</text>
+<text x="40" y="256" font-size="20" font-weight="700" fill="#fff">生产性能</text>
+<rect x="208" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="226" font-size="19" font-weight="700" fill="#08776c">生产默认后端</text>
+<text x="221" y="258" font-size="16" font-weight="500" fill="#344d64">同日、同卡、同请求顺序</text>
+<path d="M489 236h18m-6 -6 6 6 -6 6" stroke="#08776c" stroke-width="2" fill="none"/>
+<rect x="513" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="226" font-size="19" font-weight="700" fill="#08776c">Inductor 服务</text>
+<text x="526" y="258" font-size="16" font-weight="500" fill="#344d64">复用同一负载与采样设置</text>
+<path d="M794 236h18m-6 -6 6 6 -6 6" stroke="#08776c" stroke-width="2" fill="none"/>
+<rect x="818" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="226" font-size="19" font-weight="700" fill="#08776c">吞吐与延迟比值</text>
+<text x="831" y="258" font-size="16" font-weight="500" fill="#344d64">另列启动时间和峰值显存</text>
+<rect x="24" y="308" width="162" height="96" rx="9" fill="#87491a"/>
+<text x="40" y="340" font-size="16" font-weight="500" fill="#fff">03</text>
+<text x="40" y="376" font-size="20" font-weight="700" fill="#fff">执行路径</text>
+<rect x="208" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="346" font-size="19" font-weight="700" fill="#87491a">有效配置与进程</text>
+<text x="221" y="378" font-size="16" font-weight="500" fill="#344d64">按 rank 记录实际选择</text>
+<path d="M489 356h18m-6 -6 6 6 -6 6" stroke="#87491a" stroke-width="2" fill="none"/>
+<rect x="513" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="346" font-size="19" font-weight="700" fill="#87491a">编译产物与执行计数</text>
+<text x="526" y="378" font-size="16" font-weight="500" fill="#344d64">区分首次生成和缓存恢复</text>
+<path d="M794 356h18m-6 -6 6 6 -6 6" stroke="#87491a" stroke-width="2" fill="none"/>
+<rect x="818" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="346" font-size="19" font-weight="700" fill="#87491a">覆盖判定</text>
+<text x="831" y="378" font-size="16" font-weight="500" fill="#344d64">识别禁用、回退和缺失证据</text>
+</svg>

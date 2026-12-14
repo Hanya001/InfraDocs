@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 564" width="1120" height="564" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>模型编译与执行　｜　各层的输入、处理与输出</title>
+<rect width="100%" height="100%" rx="16" fill="#f6f8fc"/>
+<text x="28" y="44" font-size="26" font-weight="700" fill="#132f50">模型编译与执行　｜　各层的输入、处理与输出</text>
+<rect x="24" y="68" width="162" height="96" rx="9" fill="#20539b"/>
+<text x="40" y="100" font-size="16" font-weight="500" fill="#fff">01</text>
+<text x="40" y="136" font-size="20" font-weight="700" fill="#fff">平台配置</text>
+<rect x="208" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="106" font-size="19" font-weight="700" fill="#20539b">VllmConfig</text>
+<text x="221" y="138" font-size="16" font-weight="500" fill="#344d64">后端、图模式、算子选项</text>
+<path d="M489 116h18m-6 -6 6 6 -6 6" stroke="#20539b" stroke-width="2" fill="none"/>
+<rect x="513" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="106" font-size="19" font-weight="700" fill="#20539b">NPUPlatform</text>
+<text x="526" y="138" font-size="16" font-weight="500" fill="#344d64">推导默认值并校验冲突</text>
+<path d="M794 116h18m-6 -6 6 6 -6 6" stroke="#20539b" stroke-width="2" fill="none"/>
+<rect x="818" y="68" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="106" font-size="19" font-weight="700" fill="#20539b">Worker 配置</text>
+<text x="831" y="138" font-size="16" font-weight="500" fill="#344d64">编译参数与 NPU 后端选择</text>
+<rect x="24" y="188" width="162" height="96" rx="9" fill="#08776c"/>
+<text x="40" y="220" font-size="16" font-weight="500" fill="#fff">02</text>
+<text x="40" y="256" font-size="20" font-weight="700" fill="#fff">模型编译</text>
+<rect x="208" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="226" font-size="19" font-weight="700" fill="#08776c">VllmBackend</text>
+<text x="221" y="258" font-size="16" font-weight="500" fill="#344d64">接收 Dynamo 生成的 FX 图</text>
+<path d="M489 236h18m-6 -6 6 6 -6 6" stroke="#08776c" stroke-width="2" fill="none"/>
+<rect x="513" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="226" font-size="19" font-weight="700" fill="#08776c">CompilerManager</text>
+<text x="526" y="258" font-size="16" font-weight="500" fill="#344d64">按子图和形状范围调度</text>
+<path d="M794 236h18m-6 -6 6 6 -6 6" stroke="#08776c" stroke-width="2" fill="none"/>
+<rect x="818" y="188" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="226" font-size="19" font-weight="700" fill="#08776c">InductorAdaptor</text>
+<text x="831" y="258" font-size="16" font-weight="500" fill="#344d64">向 compile_fx 传入图和配置</text>
+<rect x="24" y="308" width="162" height="96" rx="9" fill="#87491a"/>
+<text x="40" y="340" font-size="16" font-weight="500" fill="#fff">03</text>
+<text x="40" y="376" font-size="20" font-weight="700" fill="#fff">设备代码生成</text>
+<rect x="208" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="346" font-size="19" font-weight="700" fill="#87491a">Inductor</text>
+<text x="221" y="378" font-size="16" font-weight="500" fill="#344d64">执行图优化并规划计算</text>
+<path d="M489 356h18m-6 -6 6 6 -6 6" stroke="#87491a" stroke-width="2" fill="none"/>
+<rect x="513" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="346" font-size="19" font-weight="700" fill="#87491a">torch_npu</text>
+<text x="526" y="378" font-size="16" font-weight="500" fill="#344d64">生成 Triton 或调用设备算子</text>
+<path d="M794 356h18m-6 -6 6 6 -6 6" stroke="#87491a" stroke-width="2" fill="none"/>
+<rect x="818" y="308" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="346" font-size="19" font-weight="700" fill="#87491a">可调用的子图</text>
+<text x="831" y="378" font-size="16" font-weight="500" fill="#344d64">封装设备内核与运行参数</text>
+<rect x="24" y="428" width="162" height="96" rx="9" fill="#624399"/>
+<text x="40" y="460" font-size="16" font-weight="500" fill="#fff">04</text>
+<text x="40" y="496" font-size="20" font-weight="700" fill="#fff">推理执行</text>
+<rect x="208" y="428" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="221" y="466" font-size="19" font-weight="700" fill="#624399">模型运行器</text>
+<text x="221" y="498" font-size="16" font-weight="500" fill="#344d64">依据批次选择执行方式</text>
+<path d="M489 476h18m-6 -6 6 6 -6 6" stroke="#624399" stroke-width="2" fill="none"/>
+<rect x="513" y="428" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="526" y="466" font-size="19" font-weight="700" fill="#624399">执行或重放</text>
+<text x="526" y="498" font-size="16" font-weight="500" fill="#344d64">调用编译结果或重放 ACL 图</text>
+<path d="M794 476h18m-6 -6 6 6 -6 6" stroke="#624399" stroke-width="2" fill="none"/>
+<rect x="818" y="428" width="278" height="96" rx="9" fill="white" stroke="#d0dcea"/>
+<text x="831" y="466" font-size="19" font-weight="700" fill="#624399">模型输出</text>
+<text x="831" y="498" font-size="16" font-weight="500" fill="#344d64">保持张量和缓存更新语义</text>
+</svg>
