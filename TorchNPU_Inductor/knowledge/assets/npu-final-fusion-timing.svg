@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="590" viewBox="0 0 1200 590">
+  <rect width="1200" height="590" fill="#ffffff"/>
+  <style>
+    .title { font: 600 28px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #17233c; }
+    .note { font: 16px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #667085; }
+    .label { font: 600 19px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #17233c; }
+    .value { font: 600 17px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #ffffff; }
+    .total { font: 600 19px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #17233c; }
+    .saving { font: 600 18px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #087443; }
+  </style>
+  <text x="48" y="50" class="title">完整函数执行时间线：原始与编译后</text>
+  <text x="48" y="80" class="note">f(x,y) = relu(x @ y + 1).sum(dim=1) · 条形长度按时间比例 · 单位 μs · 其他 = 总时间 − 各算子时间</text>
+
+  <!-- Eager -->
+  <text x="48" y="174" class="label">原始 eager</text>
+  <rect x="280" y="145" width="615" height="46" fill="#4472c4"/>
+  <rect x="895" y="145" width="39" height="46" fill="#ed7d31"/>
+  <rect x="934" y="145" width="35" height="46" fill="#f4c542"/>
+  <rect x="969" y="145" width="55" height="46" fill="#8064a2"/>
+  <rect x="1024" y="145" width="116" height="46" fill="#b7c0cc"/>
+  <text x="490" y="174" class="value">矩阵乘 478.2</text>
+  <text x="1032" y="174" class="value" fill="#17233c">其他 90.2</text>
+  <text x="1160" y="174" class="total">669.5</text>
+  <text x="280" y="215" class="note">add 30.6 + ReLU 27.5 + sum 43.0 = 尾部 101.1 μs</text>
+
+  <!-- Compiled -->
+  <text x="48" y="314" class="label">普通编译（单阶段融合）</text>
+  <rect x="280" y="285" width="615" height="46" fill="#4472c4"/>
+  <rect x="895" y="285" width="47" height="46" fill="#18a999"/>
+  <rect x="942" y="285" width="141" height="46" fill="#b7c0cc"/>
+  <text x="490" y="314" class="value">矩阵乘 478.2</text>
+  <text x="950" y="314" class="value" fill="#17233c">其他 109.3</text>
+  <text x="1160" y="314" class="total">623.8</text>
+  <text x="280" y="355" class="note">add + ReLU + sum 合为一个融合 kernel：36.2 μs</text>
+
+  <!-- Legend -->
+  <rect x="48" y="410" width="20" height="20" fill="#4472c4"/><text x="76" y="426" class="note">矩阵乘</text>
+  <rect x="170" y="410" width="20" height="20" fill="#ed7d31"/><text x="198" y="426" class="note">add</text>
+  <rect x="270" y="410" width="20" height="20" fill="#f4c542"/><text x="298" y="426" class="note">ReLU</text>
+  <rect x="380" y="410" width="20" height="20" fill="#8064a2"/><text x="408" y="426" class="note">sum</text>
+  <rect x="480" y="410" width="20" height="20" fill="#18a999"/><text x="508" y="426" class="note">融合 kernel</text>
+  <rect x="620" y="410" width="20" height="20" fill="#b7c0cc"/><text x="648" y="426" class="note">其他开销</text>
+
+  <text x="48" y="478" class="saving">完整函数：669.509 → 623.763 μs，节省 45.746 μs（6.83%）</text>
+  <text x="48" y="510" class="note">尾部：101.138 → 36.217 μs，节省 64.921 μs（64.18%）</text>
+  <text x="48" y="542" class="note">矩阵乘基本不变；其他开销增加 19.180 μs，因此完整函数净节省 45.746 μs。</text>
+</svg>
